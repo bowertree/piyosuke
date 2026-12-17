@@ -10,6 +10,11 @@ import {
   type CompareRegion,
   type ComparisonResult,
 } from "./core/compare.ts";
+import {
+  buildRelayFetchUrl,
+  normalizeRelayUrl,
+  parseImageInputUrl,
+} from "./core/csUrl.ts";
 import { generateDemoCharacter } from "./core/demo.ts";
 import {
   extractPaletteAndGradients,
@@ -19,6 +24,7 @@ import {
   type ExtractedSwatch,
   type ExtractionResult,
 } from "./core/extract.ts";
+import { decodeBase64Image, parseInboundHandoff } from "./core/handoff.ts";
 import { contrastInk, parseHex, rgbToHex, rgbToOklab, type RGB } from "./core/oklab.ts";
 import { CanvasInspector, type BackdropMode, type SampledPixel } from "./ui/canvasView.ts";
 
@@ -37,6 +43,7 @@ interface LoadedImage {
 type AppMode = "extract" | "compare";
 
 const MAX_ANALYSIS_DIM = 1024;
+const RELAY_STORAGE_KEY = "piyosuke-relay-url";
 
 class PiyosukeApp {
   private mode: AppMode = "extract";
@@ -62,6 +69,7 @@ class PiyosukeApp {
   private copyWithHash = true;
   private backdrop: BackdropMode = "checker";
   private zoom: "fit" | 1 | 2 | 4 = "fit";
+  private relayUrl: string | null = null;
 
   private lastRemovedSwatch: { swatch: ExtractedSwatch; index: number } | null = null;
   private inspector!: CanvasInspector;
@@ -81,6 +89,8 @@ class PiyosukeApp {
   private elDropzoneTitle!: HTMLElement;
   private elDropzoneDesc!: HTMLElement;
   private elReplaceImageBtn!: HTMLButtonElement;
+  private elToolbarPasteBtn!: HTMLButtonElement;
+  private elToolbarUrlBtn!: HTMLButtonElement;
   private elLoadDemoBtn!: HTMLButtonElement;
   private elLoadAcoBtn!: HTMLButtonElement;
   private elFileInput!: HTMLInputElement;
@@ -95,6 +105,15 @@ class PiyosukeApp {
   private elClearHighlightBtn!: HTMLButtonElement;
   private elCompareRefBanner!: HTMLDivElement;
   private elCompareRefBannerText!: HTMLElement;
+  private elUrlLoaderBar!: HTMLDivElement;
+  private elUrlLoaderForm!: HTMLFormElement;
+  private elUrlLoaderInput!: HTMLInputElement;
+  private elUrlFetchBtn!: HTMLButtonElement;
+  private elRelayToggleBtn!: HTMLButtonElement;
+  private elRelayConfigRow!: HTMLDivElement;
+  private elRelayUrlInput!: HTMLInputElement;
+  private elUrlLoaderStatus!: HTMLDivElement;
+  private elShortcutPasteBanner!: HTMLDivElement;
 
   private elExtractRail!: HTMLDivElement;
   private elCompareRail!: HTMLDivElement;
@@ -116,7 +135,9 @@ class PiyosukeApp {
 
   mount(): void {
     this.initTheme();
+    this.relayUrl = normalizeRelayUrl(localStorage.getItem(RELAY_STORAGE_KEY) ?? "");
     this.cacheDom();
+    this.syncRelayUi();
     this.inspector = new CanvasInspector(this.elCanvasViewport, {
       onPixelHover: (sample) => this.handlePixelHover(sample),
       onPixelPick: (sample) => this.handlePixelPick(sample),
@@ -125,6 +146,7 @@ class PiyosukeApp {
     this.bindEvents();
     this.registerServiceWorker();
     this.renderAll();
+    void this.handleInboundHandoff();
   }
 
   private initTheme(): void {
@@ -149,6 +171,8 @@ class PiyosukeApp {
     this.elDropzoneTitle = $("dropzone-title");
     this.elDropzoneDesc = $("dropzone-desc");
     this.elReplaceImageBtn = $("btn-replace-image");
+    this.elToolbarPasteBtn = $("btn-toolbar-paste");
+    this.elToolbarUrlBtn = $("btn-toolbar-url");
     this.elLoadDemoBtn = $("btn-load-demo");
     this.elLoadAcoBtn = $("btn-load-aco");
     this.elFileInput = $("file-input");
@@ -163,6 +187,15 @@ class PiyosukeApp {
     this.elClearHighlightBtn = $("btn-clear-highlight");
     this.elCompareRefBanner = $("compare-ref-banner");
     this.elCompareRefBannerText = $("compare-ref-banner-text");
+    this.elUrlLoaderBar = $("url-loader-bar");
+    this.elUrlLoaderForm = $("url-loader-form");
+    this.elUrlLoaderInput = $("url-loader-input");
+    this.elUrlFetchBtn = $("btn-url-fetch");
+    this.elRelayToggleBtn = $("btn-relay-toggle");
+    this.elRelayConfigRow = $("relay-config-row");
+    this.elRelayUrlInput = $("relay-url-input");
+    this.elUrlLoaderStatus = $("url-loader-status");
+    this.elShortcutPasteBanner = $("shortcut-paste-banner");
 
     this.elExtractRail = $("rail-extract");
     this.elCompareRail = $("rail-compare");
@@ -185,6 +218,37 @@ class PiyosukeApp {
 
   private hasActivePalette(): boolean {
     return this.swatches.some((s) => s.included) || this.gradients.some((g) => g.included);
+  }
+
+  private getActiveLoadTarget(): "ref" | "wip" {
+    return this.mode === "compare" && !this.peekRefInCompare && (this.refImage || this.hasActivePalette())
+      ? "wip"
+      : "ref";
+  }
+
+  private setUrlLoaderOpen(open: boolean, focusInput = false): void {
+    this.elUrlLoaderBar.classList.toggle("hidden", !open);
+    this.elToolbarUrlBtn.classList.toggle("btn-active", open);
+    if (open && focusInput) {
+      this.elUrlLoaderInput.focus();
+      this.elUrlLoaderInput.select();
+    }
+  }
+
+  private setUrlStatus(message: string, isError = false): void {
+    this.elUrlLoaderStatus.textContent = message;
+    this.elUrlLoaderStatus.classList.toggle("is-error", isError);
+  }
+
+  private syncRelayUi(): void {
+    this.elRelayUrlInput.value = this.relayUrl ?? "";
+    this.elRelayToggleBtn.classList.toggle("btn-active", Boolean(this.relayUrl));
+    this.elRelayToggleBtn.textContent = this.relayUrl ? "Relay ✓" : "Relay…";
+    if (!this.elUrlLoaderStatus.classList.contains("is-error")) {
+      this.elUrlLoaderStatus.textContent = this.relayUrl
+        ? `Relay active: ${this.relayUrl}`
+        : "Paste a direct Chicken Smoothie image URL or [img]…[/img] BBCode.";
+    }
   }
 
   private formatHexForCopy(hex: string): string {
@@ -243,6 +307,60 @@ class PiyosukeApp {
       }
     });
     document.getElementById("btn-paste-image")?.addEventListener("click", () => this.pasteFromClipboard());
+    this.elToolbarPasteBtn.addEventListener("click", () => this.pasteFromClipboard());
+    this.elToolbarUrlBtn.addEventListener("click", () => {
+      const opening = this.elUrlLoaderBar.classList.contains("hidden");
+      this.setUrlLoaderOpen(opening, opening);
+    });
+    document.getElementById("btn-dropzone-url")?.addEventListener("click", () => this.setUrlLoaderOpen(true, true));
+    document.getElementById("btn-url-close")?.addEventListener("click", () => this.setUrlLoaderOpen(false));
+    this.elUrlLoaderForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      void this.loadImageFromUrl(this.elUrlLoaderInput.value, this.getActiveLoadTarget());
+    });
+    this.elRelayToggleBtn.addEventListener("click", () => {
+      const opening = this.elRelayConfigRow.classList.contains("hidden");
+      this.elRelayConfigRow.classList.toggle("hidden", !opening);
+      if (opening) this.elRelayUrlInput.focus();
+    });
+    document.getElementById("btn-relay-save")?.addEventListener("click", () => {
+      const raw = this.elRelayUrlInput.value.trim();
+      if (!raw) {
+        this.relayUrl = null;
+        localStorage.removeItem(RELAY_STORAGE_KEY);
+        this.setUrlStatus("Cleared relay URL");
+        this.syncRelayUi();
+        return;
+      }
+      const normalized = normalizeRelayUrl(raw);
+      if (!normalized) {
+        this.setUrlStatus("Relay URL must be https:// (or http://localhost for local dev).", true);
+        return;
+      }
+      this.relayUrl = normalized;
+      localStorage.setItem(RELAY_STORAGE_KEY, normalized);
+      this.elUrlLoaderStatus.classList.remove("is-error");
+      this.syncRelayUi();
+      this.elRelayConfigRow.classList.add("hidden");
+      this.showToast("Saved Chicken Smoothie relay URL");
+    });
+    document.getElementById("btn-relay-clear")?.addEventListener("click", () => {
+      this.relayUrl = null;
+      localStorage.removeItem(RELAY_STORAGE_KEY);
+      this.elUrlLoaderStatus.classList.remove("is-error");
+      this.syncRelayUi();
+      this.showToast("Cleared relay URL");
+    });
+    document.getElementById("btn-shortcut-paste")?.addEventListener("click", () => {
+      void this.pasteFromClipboard();
+    });
+    document.getElementById("btn-shortcut-dismiss")?.addEventListener("click", () => {
+      this.elShortcutPasteBanner.classList.add("hidden");
+    });
+    window.addEventListener("hashchange", () => {
+      void this.handleInboundHandoff();
+    });
+
     this.elLoadDemoBtn.addEventListener("click", () => this.loadDemo(this.mode === "compare"));
     this.elLoadAcoBtn.addEventListener("click", () => this.elAcoInput.click());
 
@@ -278,26 +396,38 @@ class PiyosukeApp {
       if (file.name.toLowerCase().endsWith(".aco")) {
         void this.importAcoFile(file);
       } else if (file.type.startsWith("image/")) {
-        const target = this.mode === "compare" && (this.refImage || this.hasActivePalette()) ? "wip" : "ref";
-        void this.loadImageFile(file, target);
+        void this.loadImageFile(file, this.getActiveLoadTarget());
       }
     });
 
-    // Global paste shortcut (Cmd+V / Ctrl+V)
+    // Global paste shortcut (Cmd+V / Ctrl+V) — accepts copied images or CS image URLs/BBCode
     window.addEventListener("paste", (e) => {
-      if (document.activeElement instanceof HTMLInputElement) return;
+      if (
+        document.activeElement instanceof HTMLInputElement ||
+        document.activeElement instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
       const items = e.clipboardData?.items;
-      if (!items) return;
-      for (const item of items) {
-        if (item.type.startsWith("image/")) {
-          const blob = item.getAsFile();
-          if (blob) {
-            e.preventDefault();
-            const target = this.mode === "compare" && (this.refImage || this.hasActivePalette()) ? "wip" : "ref";
-            void this.loadImageFile(blob, target);
-            return;
+      if (items) {
+        for (const item of items) {
+          if (item.type.startsWith("image/")) {
+            const blob = item.getAsFile();
+            if (blob) {
+              e.preventDefault();
+              this.elShortcutPasteBanner.classList.add("hidden");
+              void this.loadImageFile(blob, this.getActiveLoadTarget());
+              return;
+            }
           }
         }
+      }
+      const pastedText = e.clipboardData?.getData("text/plain")?.trim();
+      if (pastedText && parseImageInputUrl(pastedText)) {
+        e.preventDefault();
+        this.setUrlLoaderOpen(true, false);
+        this.elUrlLoaderInput.value = pastedText;
+        void this.loadImageFromUrl(pastedText, this.getActiveLoadTarget());
       }
     });
 
@@ -434,7 +564,7 @@ class PiyosukeApp {
 
   private async pasteFromClipboard(): Promise<void> {
     if (!navigator.clipboard?.read) {
-      this.showToast("Press Cmd/Ctrl+V or use Choose Image");
+      this.showToast("Press Cmd/Ctrl+V or use Open Image…");
       return;
     }
     try {
@@ -443,18 +573,154 @@ class PiyosukeApp {
         const imgType = item.types.find((t) => t.startsWith("image/"));
         if (imgType) {
           const blob = await item.getType(imgType);
-          const target = this.mode === "compare" && (this.refImage || this.hasActivePalette()) ? "wip" : "ref";
-          await this.loadImageFile(blob, target);
+          this.elShortcutPasteBanner.classList.add("hidden");
+          await this.loadImageFile(blob, this.getActiveLoadTarget());
           return;
         }
       }
-      this.showToast("No image found on clipboard");
+      for (const item of items) {
+        if (item.types.includes("text/plain")) {
+          const textBlob = await item.getType("text/plain");
+          const text = (await textBlob.text()).trim();
+          if (parseImageInputUrl(text)) {
+            this.elShortcutPasteBanner.classList.add("hidden");
+            this.setUrlLoaderOpen(true, false);
+            this.elUrlLoaderInput.value = text;
+            await this.loadImageFromUrl(text, this.getActiveLoadTarget());
+            return;
+          }
+        }
+      }
+      this.showToast("No image or Chicken Smoothie URL found on clipboard");
     } catch {
-      this.showToast("Clipboard blocked — press Cmd/Ctrl+V or pick a file");
+      this.showToast("Clipboard blocked — press Cmd/Ctrl+V or tap Open Image…");
     }
   }
 
-  private async loadImageFile(file: Blob, target: "ref" | "wip"): Promise<void> {
+  private async loadImageFromUrl(rawInput: string, target: "ref" | "wip"): Promise<void> {
+    const parsed = parseImageInputUrl(rawInput);
+    if (!parsed) {
+      this.setUrlStatus("Enter a valid https:// image URL or Chicken Smoothie [img]…[/img] BBCode.", true);
+      return;
+    }
+
+    const useRelay = Boolean(this.relayUrl && parsed.isCsHost);
+    const fetchUrl = useRelay
+      ? buildRelayFetchUrl(this.relayUrl!, parsed.url)
+      : parsed.url;
+    if (!fetchUrl) {
+      this.setUrlStatus("Configured relay URL is invalid. Check Relay… settings.", true);
+      return;
+    }
+
+    this.elUrlFetchBtn.disabled = true;
+    this.elUrlFetchBtn.textContent = "Loading…";
+    this.setUrlStatus(useRelay ? "Fetching via Chicken Smoothie relay…" : "Fetching image…");
+
+    try {
+      let res: Response;
+      try {
+        res = await fetch(fetchUrl, { mode: "cors", credentials: "omit" });
+      } catch {
+        if (parsed.isCsHost && !this.relayUrl) {
+          this.elRelayConfigRow.classList.remove("hidden");
+          this.setUrlStatus(
+            "Chicken Smoothie blocks direct browser fetches (CORS). Copy the image and tap Paste, install the iPad Shortcut (Oekaki Guide), or enter your Cloudflare Relay URL above.",
+            true,
+          );
+          return;
+        }
+        this.setUrlStatus(
+          useRelay
+            ? "Could not reach relay Worker — check the Relay URL and that it allows this origin."
+            : "Browser blocked fetching this URL (CORS). Copy the image and tap Paste instead.",
+          true,
+        );
+        return;
+      }
+
+      if (!res.ok) {
+        let serverError = `HTTP ${res.status}`;
+        try {
+          const data = (await res.json()) as { error?: string };
+          if (data?.error) serverError = data.error;
+        } catch {
+          // Response body was not JSON
+        }
+        this.setUrlStatus(`Could not load URL: ${serverError}`, true);
+        return;
+      }
+
+      const contentType = res.headers.get("content-type") ?? "";
+      if (contentType && !contentType.toLowerCase().startsWith("image/")) {
+        this.setUrlStatus(
+          "That link returned a webpage (or login-gated page), not an image. Long-press the artwork and Copy → Paste instead.",
+          true,
+        );
+        return;
+      }
+
+      const blob = await res.blob();
+      await this.loadImageFile(blob, target, parsed.suggestedName);
+      this.elUrlLoaderStatus.classList.remove("is-error");
+      this.syncRelayUi();
+      this.setUrlLoaderOpen(false);
+    } finally {
+      this.elUrlFetchBtn.disabled = false;
+      this.elUrlFetchBtn.textContent = "Fetch";
+    }
+  }
+
+  private async handleInboundHandoff(): Promise<void> {
+    const handoff = parseInboundHandoff(window.location.search, window.location.hash);
+    if (!handoff) return;
+
+    if (handoff.relay) {
+      this.relayUrl = handoff.relay;
+      localStorage.setItem(RELAY_STORAGE_KEY, handoff.relay);
+      this.syncRelayUi();
+    }
+
+    if ("mode" in handoff && handoff.mode && handoff.mode !== this.mode) {
+      this.setMode(handoff.mode);
+    }
+
+    // Clear large base64 fragments or one-shot query params from address bar immediately
+    const cleanUrl = `${window.location.pathname}`;
+    window.history.replaceState(null, "", cleanUrl);
+
+    if (handoff.kind === "config") {
+      this.showToast("Saved Chicken Smoothie relay URL");
+      return;
+    }
+
+    if (handoff.kind === "clipboard") {
+      this.elShortcutPasteBanner.classList.remove("hidden");
+      this.showToast("Tap 'Tap to Load Image' to load from Shortcut");
+      return;
+    }
+
+    const target = this.getActiveLoadTarget();
+
+    if (handoff.kind === "url") {
+      this.setUrlLoaderOpen(true, false);
+      this.elUrlLoaderInput.value = handoff.rawUrl;
+      await this.loadImageFromUrl(handoff.rawUrl, target);
+      return;
+    }
+
+    const decoded = decodeBase64Image(handoff.rawBase64);
+    if (!decoded) {
+      this.showToast("Shared image data was invalid or unsupported");
+      return;
+    }
+    const copy = new Uint8Array(decoded.bytes.byteLength);
+    copy.set(decoded.bytes);
+    const blob = new Blob([copy.buffer], { type: decoded.mime });
+    await this.loadImageFile(blob, target, handoff.name ?? "shared-artwork");
+  }
+
+  private async loadImageFile(file: Blob, target: "ref" | "wip", fallbackName?: string): Promise<void> {
     try {
       const bitmap = await createImageBitmap(file);
       const fullW = Math.max(1, bitmap.width);
@@ -487,7 +753,8 @@ class PiyosukeApp {
       }
       bitmap.close();
 
-      const name = file instanceof File ? file.name.replace(/\.[^.]+$/, "") : "pasted-artwork";
+      const rawName = file instanceof File ? file.name : fallbackName ?? "pasted-artwork";
+      const name = rawName.replace(/\.[^.]+$/, "") || "artwork";
       const loaded: LoadedImage = {
         name,
         width: fullW,

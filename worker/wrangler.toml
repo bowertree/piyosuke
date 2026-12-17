@@ -1,0 +1,6 @@
+name = "piyosuke-cs-relay"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+ALLOWED_ORIGINS = "https://bowertree.github.io,http://localhost:*,http://127.0.0.1:*"

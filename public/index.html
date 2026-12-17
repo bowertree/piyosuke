@@ -60,6 +60,12 @@
             <span id="canvas-title" class="panel-title">Reference Artwork</span>
             <div class="toolbar-row">
               <button type="button" id="btn-replace-image" class="btn btn-xs">Open Image…</button>
+              <button type="button" id="btn-toolbar-paste" class="btn btn-xs" title="Paste image or Chicken Smoothie URL from clipboard">
+                Paste
+              </button>
+              <button type="button" id="btn-toolbar-url" class="btn btn-xs" title="Load a Chicken Smoothie image URL or [img] BBCode">
+                Load URL
+              </button>
               <button type="button" id="btn-loupe" class="btn btn-xs" title="Drag/touch 9×9 pixel loupe to sample exact full-res hex">
                 Loupe
               </button>
@@ -93,6 +99,50 @@
             </div>
           </div>
 
+          <div id="url-loader-bar" class="url-loader-bar hidden">
+            <form id="url-loader-form" class="url-loader-row">
+              <input
+                id="url-loader-input"
+                class="url-loader-input"
+                type="text"
+                inputmode="url"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                placeholder="Paste Chicken Smoothie image URL or [img]…[/img] BBCode"
+                aria-label="Chicken Smoothie image URL or BBCode"
+              />
+              <button type="submit" id="btn-url-fetch" class="btn btn-xs btn-primary">Fetch</button>
+              <button type="button" id="btn-relay-toggle" class="btn btn-xs" title="Configure Cloudflare Worker CORS relay URL">
+                Relay…
+              </button>
+              <button type="button" id="btn-url-close" class="btn btn-xs" aria-label="Close URL loader">×</button>
+            </form>
+            <div id="relay-config-row" class="url-loader-row hidden">
+              <input
+                id="relay-url-input"
+                class="url-loader-input"
+                type="url"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                placeholder="Relay Worker URL (e.g. https://piyosuke-cs-relay.you.workers.dev)"
+                aria-label="Cloudflare Worker relay URL"
+              />
+              <button type="button" id="btn-relay-save" class="btn btn-xs">Save</button>
+              <button type="button" id="btn-relay-clear" class="btn btn-xs">Clear</button>
+            </div>
+            <div id="url-loader-status" class="url-loader-status"></div>
+          </div>
+
+          <div id="shortcut-paste-banner" class="shortcut-paste-banner hidden">
+            <span>Image copied by iPad Shortcut — tap to load into Piyosuke</span>
+            <div class="toolbar-row">
+              <button type="button" id="btn-shortcut-paste" class="btn btn-xs btn-primary">Tap to Load Image</button>
+              <button type="button" id="btn-shortcut-dismiss" class="btn btn-xs" aria-label="Dismiss shortcut banner">×</button>
+            </div>
+          </div>
+
           <div id="compare-ref-banner" class="compare-ref-banner hidden">
             <span id="compare-ref-banner-text">Viewing Reference Artwork</span>
             <button type="button" id="btn-back-to-wip" class="btn btn-xs">Back to WIP</button>
@@ -107,6 +157,7 @@
               <div class="dropzone-actions">
                 <button type="button" id="btn-choose-file" class="btn btn-primary">Choose Image…</button>
                 <button type="button" id="btn-paste-image" class="btn">Paste Image</button>
+                <button type="button" id="btn-dropzone-url" class="btn">Load CS URL</button>
                 <button type="button" id="btn-load-demo" class="btn btn-soft">Try Demo Character</button>
                 <button type="button" id="btn-load-aco" class="btn">Load .aco</button>
               </div>
@@ -203,6 +254,26 @@
           <li><strong>In Chicken Smoothie Oekaki (ChickenPaint)</strong>: open the <strong>Color swatches</strong> panel → tap the gear icon (<code>⚙</code>) → <strong>Load swatches from your computer…</strong> → pick the downloaded <code>.aco</code> file.</li>
           <li><strong>Compare WIP screenshots</strong>: switch to <strong>Compare WIP</strong>, load your Oekaki screenshot, and use <strong>Crop Area</strong> to box just the character (ignoring toolbars) or tap any checklist swatch to peek where it belongs on the reference.</li>
         </ol>
+        <div class="guide-section">
+          <h4>Load directly from Chicken Smoothie</h4>
+          <p class="guide-note">
+            <strong>iPad / iPhone Share Sheet (zero server, works on logged-in pages):</strong>
+            install the signed Apple Shortcut below, then long-press any artwork on Chicken Smoothie → <strong>Share → Send to Piyosuke</strong>.
+          </p>
+          <div class="guide-actions">
+            <a
+              id="btn-download-shortcut"
+              class="btn btn-primary btn-xs"
+              href="./Send-to-Piyosuke.shortcut"
+              download="Send-to-Piyosuke.shortcut"
+            >
+              Install “Send to Piyosuke” Shortcut (.shortcut)
+            </a>
+          </div>
+          <p class="guide-note">
+            <strong>Load by CS URL / BBCode:</strong> tap <strong>Load URL</strong> to paste a Chicken Smoothie image link or <code>[img]…[/img]</code> share code. Because CS blocks browser CORS, deploy the included Cloudflare Worker (<code>cd worker &amp;&amp; npx wrangler deploy</code>) and paste its URL under <strong>Relay…</strong> (or open Piyosuke once with <code>?relay=https://your-worker.workers.dev</code>).
+          </p>
+        </div>
         <p style="font-size: 12px; color: var(--muted)">
           Tip: tap <strong>Share → Add to Home Screen</strong> on iPad Safari to install Piyosuke offline.
         </p>

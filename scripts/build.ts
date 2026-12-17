@@ -32,6 +32,7 @@ for (const file of [
   "icon.svg",
   "icon-maskable.svg",
   "apple-touch-icon.png",
+  "Send-to-Piyosuke.shortcut",
 ]) {
   await cp(path.join(publicDir, file), path.join(distDir, file));
 }
