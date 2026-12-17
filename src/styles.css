@@ -326,7 +326,8 @@ select {
   pointer-events: none;
 }
 
-.backdrop-checker {
+.canvas-stage.backdrop-checker,
+.canvas-viewport.has-image.backdrop-checker {
   background-color: #d6d6dc;
   background-image:
     linear-gradient(45deg, #f0f0f4 25%, transparent 25%),
@@ -337,15 +338,18 @@ select {
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 
-.backdrop-gray {
+.canvas-stage.backdrop-gray,
+.canvas-viewport.has-image.backdrop-gray {
   background: #808080;
 }
 
-.backdrop-dark {
+.canvas-stage.backdrop-dark,
+.canvas-viewport.has-image.backdrop-dark {
   background: #1c1d22;
 }
 
-.backdrop-light {
+.canvas-stage.backdrop-light,
+.canvas-viewport.has-image.backdrop-light {
   background: #faf8f3;
 }
 

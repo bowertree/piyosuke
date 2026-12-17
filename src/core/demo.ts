@@ -7,7 +7,6 @@ export interface RawBitmap {
 }
 
 const DEMO_COLORS = {
-  bg: parseHex("#FAF6F0")!,
   line: parseHex("#2B1C19")!,
   body: parseHex("#F4DFC8")!,
   chestnut: parseHex("#B95D3A")!,
@@ -33,12 +32,16 @@ function setPx(rgba: Uint8ClampedArray, w: number, x: number, y: number, c: RGB)
 }
 
 function blendPx(rgba: Uint8ClampedArray, w: number, x: number, y: number, c: RGB, alpha: number): void {
+  if (alpha <= 0) return;
   const i = (y * w + x) * 4;
-  const inv = 1 - alpha;
-  rgba[i] = clampByte(rgba[i]! * inv + c.r * alpha);
-  rgba[i + 1] = clampByte(rgba[i + 1]! * inv + c.g * alpha);
-  rgba[i + 2] = clampByte(rgba[i + 2]! * inv + c.b * alpha);
-  rgba[i + 3] = 255;
+  const dstA = rgba[i + 3]! / 255;
+  const outA = alpha + dstA * (1 - alpha);
+  if (outA <= 0) return;
+  const dstFactor = dstA * (1 - alpha);
+  rgba[i] = clampByte((c.r * alpha + rgba[i]! * dstFactor) / outA);
+  rgba[i + 1] = clampByte((c.g * alpha + rgba[i + 1]! * dstFactor) / outA);
+  rgba[i + 2] = clampByte((c.b * alpha + rgba[i + 2]! * dstFactor) / outA);
+  rgba[i + 3] = clampByte(outA * 255);
 }
 
 function lerpRgb(a: RGB, b: RGB, t: number): RGB {
@@ -58,15 +61,8 @@ function lerpRgb(a: RGB, b: RGB, t: number): RGB {
 export function generateDemoCharacter(drifted = false): RawBitmap {
   const width = 420;
   const height = 420;
+  // Transparent canvas (alpha = 0) so canvas backdrops show behind the character
   const rgba = new Uint8ClampedArray(width * height * 4);
-
-  // Fill background
-  for (let i = 0; i < width * height; i++) {
-    rgba[i * 4] = DEMO_COLORS.bg.r;
-    rgba[i * 4 + 1] = DEMO_COLORS.bg.g;
-    rgba[i * 4 + 2] = DEMO_COLORS.bg.b;
-    rgba[i * 4 + 3] = 255;
-  }
 
   const fillEllipse = (
     cx: number,
@@ -174,7 +170,6 @@ export function generateDemoCharacter(drifted = false): RawBitmap {
 }
 
 export const DEMO_EXPECTED_HEX = {
-  bg: "#FAF6F0",
   line: "#2B1C19",
   body: "#F4DFC8",
   chestnut: "#B95D3A",

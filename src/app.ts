@@ -59,6 +59,11 @@ class PiyosukeApp {
   private elCanvasTitle!: HTMLElement;
   private elCanvasViewport!: HTMLDivElement;
   private elDropzone!: HTMLDivElement;
+  private elDropzoneTitle!: HTMLElement;
+  private elDropzoneDesc!: HTMLElement;
+  private elReplaceImageBtn!: HTMLButtonElement;
+  private elLoadDemoBtn!: HTMLButtonElement;
+  private elLoadAcoBtn!: HTMLButtonElement;
   private elFileInput!: HTMLInputElement;
   private elAcoInput!: HTMLInputElement;
   private elWipFileInput!: HTMLInputElement;
@@ -114,6 +119,11 @@ class PiyosukeApp {
     this.elCanvasTitle = $("canvas-title");
     this.elCanvasViewport = $("canvas-viewport");
     this.elDropzone = $("dropzone");
+    this.elDropzoneTitle = $("dropzone-title");
+    this.elDropzoneDesc = $("dropzone-desc");
+    this.elReplaceImageBtn = $("btn-replace-image");
+    this.elLoadDemoBtn = $("btn-load-demo");
+    this.elLoadAcoBtn = $("btn-load-aco");
     this.elFileInput = $("file-input");
     this.elAcoInput = $("aco-input");
     this.elWipFileInput = $("wip-file-input");
@@ -177,8 +187,8 @@ class PiyosukeApp {
       }
     });
     document.getElementById("btn-paste-image")?.addEventListener("click", () => this.pasteFromClipboard());
-    document.getElementById("btn-load-demo")?.addEventListener("click", () => this.loadDemo(false));
-    document.getElementById("btn-load-aco")?.addEventListener("click", () => this.elAcoInput.click());
+    this.elLoadDemoBtn.addEventListener("click", () => this.loadDemo(this.mode === "compare"));
+    this.elLoadAcoBtn.addEventListener("click", () => this.elAcoInput.click());
 
     this.elFileInput.addEventListener("change", () => {
       const file = this.elFileInput.files?.[0];
@@ -469,19 +479,25 @@ class PiyosukeApp {
   }
 
   private syncCanvasImage(): void {
-    const active = this.mode === "compare" ? this.wipImage : this.refImage;
+    const isCompare = this.mode === "compare";
+    this.elReplaceImageBtn.textContent = isCompare ? "Open WIP…" : "Open Image…";
+    const active = isCompare ? this.wipImage : this.refImage;
     if (active) {
       this.elDropzone.classList.add("hidden");
       this.inspector.setImage(active.rgba, active.width, active.height);
-      this.elCanvasTitle.textContent =
-        this.mode === "compare" ? `WIP Canvas — ${active.name}` : `Reference — ${active.name}`;
+      this.elCanvasTitle.textContent = isCompare ? `WIP Canvas — ${active.name}` : `Reference — ${active.name}`;
       this.elCanvasFooterInfo.textContent = `${active.width}×${active.height}px · Drag/tap to inspect pixels`;
       this.syncCanvasOverlay();
     } else {
       this.inspector.clearImage();
       this.elDropzone.classList.remove("hidden");
-      this.elCanvasTitle.textContent =
-        this.mode === "compare" ? "WIP Canvas (Compare Mode)" : "Reference Artwork";
+      this.elDropzoneTitle.textContent = isCompare ? "Load your new WIP canvas" : "Load a character reference";
+      this.elDropzoneDesc.textContent = isCompare
+        ? "Drop, paste, or pick a screenshot of your new Oekaki canvas to spot off-palette drift and missing swatches."
+        : "Drop, paste, or pick an existing artwork to extract exact flat hex codes & gradients for ChickenPaint Oekaki.";
+      this.elLoadDemoBtn.textContent = isCompare ? "Try Demo WIP" : "Try Demo Character";
+      this.elLoadAcoBtn.classList.toggle("hidden", isCompare);
+      this.elCanvasTitle.textContent = isCompare ? "WIP Canvas (Compare Mode)" : "Reference Artwork";
       this.elCanvasFooterInfo.textContent = "Drop, paste, or choose a PNG/JPG/WebP";
     }
   }

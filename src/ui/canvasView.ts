@@ -46,6 +46,8 @@ export class CanvasInspector {
     this.container = container;
     this.callbacks = callbacks;
 
+    this.container.classList.add("backdrop-checker");
+
     this.stage = document.createElement("div");
     this.stage.className = "canvas-stage backdrop-checker";
 
@@ -90,6 +92,7 @@ export class CanvasInspector {
       ctx.putImageData(imgData, 0, 0);
     }
 
+    this.container.classList.add("has-image");
     this.clearOverlay();
     this.applyZoom();
   }
@@ -102,6 +105,7 @@ export class CanvasInspector {
     this.baseCanvas.height = 0;
     this.overlayCanvas.width = 0;
     this.overlayCanvas.height = 0;
+    this.container.classList.remove("has-image");
     this.hideLoupe();
   }
 
@@ -111,7 +115,11 @@ export class CanvasInspector {
   }
 
   setBackdrop(mode: BackdropMode): void {
-    this.stage.className = `canvas-stage backdrop-${mode}`;
+    const modes = ["backdrop-checker", "backdrop-gray", "backdrop-dark", "backdrop-light"];
+    this.stage.classList.remove(...modes);
+    this.stage.classList.add(`backdrop-${mode}`);
+    this.container.classList.remove(...modes);
+    this.container.classList.add(`backdrop-${mode}`);
   }
 
   setLoupeMode(enabled: boolean): void {

@@ -647,18 +647,51 @@ function fitGradientOnRegion(
   let chosenFit = linearFit;
   let kind: "linear" | "radial" = "linear";
 
-  if (lambda2 / (lambda1 + 1e-12) > 0.22) {
-    // Estimate radial center from centroid of the 5% pixels most distant in OKLab from the region boundary/mean
+  if (lambda2 / (lambda1 + 1e-12) > 0.16) {
+    // Estimate radial center from centroid of pixels most distant in OKLab from the region rim
     const radCenter = estimateRadialCenter(pixels, labBuf, width, cx, cy);
-    const radialFit = evaluateCurveAlongProjection(
+    let bestRadial = evaluateCurveAlongProjection(
       pixels,
       labBuf,
       rgbInt,
       width,
       (x, y) => Math.hypot(x - radCenter.x, y - radCenter.y),
     );
-    if (radialFit && (!linearFit || radialFit.rmsError < linearFit.rmsError * 0.85)) {
-      chosenFit = radialFit;
+
+    // Also test aspect-normalized elliptical radius for oval radial gradients (e.g. cheek blush, glows)
+    let varX = 0;
+    let varY = 0;
+    const radStride = pixels.length > 4000 ? Math.floor(pixels.length / 4000) : 1;
+    let radCount = 0;
+    for (let i = 0; i < pixels.length; i += radStride) {
+      const idx = pixels[i]!;
+      const x = idx % width;
+      const y = (idx - x) / width;
+      varX += (x - radCenter.x) ** 2;
+      varY += (y - radCenter.y) ** 2;
+      radCount++;
+    }
+    const sx = Math.max(1, Math.sqrt(varX / Math.max(1, radCount)));
+    const sy = Math.max(1, Math.sqrt(varY / Math.max(1, radCount)));
+    const aspect = sx / sy;
+    if (aspect > 1.12 || aspect < 1 / 1.12) {
+      const rScale = Math.sqrt(sx * sy);
+      const invSx = rScale / sx;
+      const invSy = rScale / sy;
+      const ellipFit = evaluateCurveAlongProjection(
+        pixels,
+        labBuf,
+        rgbInt,
+        width,
+        (x, y) => Math.hypot((x - radCenter.x) * invSx, (y - radCenter.y) * invSy),
+      );
+      if (ellipFit && (!bestRadial || ellipFit.rmsError < bestRadial.rmsError)) {
+        bestRadial = ellipFit;
+      }
+    }
+
+    if (bestRadial && (!linearFit || bestRadial.rmsError < linearFit.rmsError * 0.85)) {
+      chosenFit = bestRadial;
       kind = "radial";
     }
   }
@@ -779,7 +812,7 @@ function evaluateCurveAlongProjection(
   const stride = n > 12000 ? Math.floor(n / 12000) : 1;
   const sampleCount = Math.ceil(n / stride);
 
-  const tVals = new Float32Array(sampleCount);
+  const tVals = new Float64Array(sampleCount);
   const sampleIdx = new Int32Array(sampleCount);
 
   let minP = Infinity;
@@ -828,7 +861,8 @@ function evaluateCurveAlongProjection(
     totalVar += (L - meanL) ** 2 + (a - meana) ** 2 + (b - meanb) ** 2;
 
     let bi = Math.floor(((tVals[i]! - minP) / pSpan) * BINS);
-    if (bi >= BINS) bi = BINS - 1;
+    if (bi < 0) bi = 0;
+    else if (bi >= BINS) bi = BINS - 1;
     binSumL[bi]! += L;
     binSuma[bi]! += a;
     binSumb[bi]! += b;
@@ -890,7 +924,8 @@ function evaluateCurveAlongProjection(
     const idx = sampleIdx[i]!;
     const o = idx * 3;
     let bi = Math.floor(((tVals[i]! - minP) / pSpan) * BINS);
-    if (bi >= BINS) bi = BINS - 1;
+    if (bi < 0) bi = 0;
+    else if (bi >= BINS) bi = BINS - 1;
     const dL = labBuf[o]! - binMeanL[bi]!;
     const da = labBuf[o + 1]! - binMeana[bi]!;
     const db = labBuf[o + 2]! - binMeanb[bi]!;
@@ -899,6 +934,7 @@ function evaluateCurveAlongProjection(
 
   const rmsError = Math.sqrt(residSq / k);
   const rSquared = 1 - residSq / totalVar;
+  if (!Number.isFinite(rmsError) || !Number.isFinite(rSquared)) return null;
 
   // Simplify curve in OKLab using Ramer-Douglas-Peucker to extract minimal stops (2..5)
   const simplifiedIdx = rdpOklab(curve, 0.026, 5);
@@ -933,7 +969,7 @@ function evaluateCurveAlongProjection(
 
 function findClosestPixelInBin(
   sampleIdx: Int32Array,
-  tVals: Float32Array,
+  tVals: Float64Array,
   k: number,
   minP: number,
   pSpan: number,
@@ -948,7 +984,8 @@ function findClosestPixelInBin(
 
   for (let i = 0; i < k; i++) {
     let bi = Math.floor(((tVals[i]! - minP) / pSpan) * bins);
-    if (bi >= bins) bi = bins - 1;
+    if (bi < 0) bi = 0;
+    else if (bi >= bins) bi = bins - 1;
     if (bi !== targetBin) continue;
 
     const idx = sampleIdx[i]!;
@@ -1001,12 +1038,10 @@ function splitFlatAndVarying(
 
     let maxD2 = 0;
     const offsets: Array<[number, number]> = [
-      [-6, 0],
-      [6, 0],
-      [0, -6],
-      [0, 6],
-      [-4, -4],
-      [4, 4],
+      [-2, 0],
+      [2, 0],
+      [0, -2],
+      [0, 2],
     ];
     for (const [dx, dy] of offsets) {
       const nx = x + dx;

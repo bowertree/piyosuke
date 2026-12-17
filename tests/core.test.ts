@@ -132,11 +132,9 @@ describe("Palette & gradient extraction engine", () => {
     expect(swatchHexes).toContain(DEMO_EXPECTED_HEX.gold);
     expect(swatchHexes).toContain(DEMO_EXPECTED_HEX.line);
 
-    // Background should be tagged as role="background" and excluded from default .aco export
-    const bgSwatch = res.swatches.find((s) => s.hex === DEMO_EXPECTED_HEX.bg);
-    expect(bgSwatch).toBeDefined();
-    expect(bgSwatch!.role).toBe("background");
-    expect(bgSwatch!.included).toBe(false);
+    // Demo character uses a transparent canvas so backdrops show behind it
+    expect(demo.rgba[3]).toBe(0);
+    expect(res.swatches.every((s) => s.role !== "background")).toBe(true);
 
     // Must detect both the 2-stop tail gradient AND the 3-stop wing gradient
     expect(res.gradients.length).toBeGreaterThanOrEqual(2);
@@ -186,6 +184,30 @@ describe("Palette & gradient extraction engine", () => {
     expect(oklabDist(res.gradients[0]!.stops[1]!.lab, rgbToOklab(end.r, end.g, end.b))).toBeLessThan(0.05);
     // Should not litter flat swatches with mid-gradient slices
     expect(res.swatches.length).toBe(0);
+  });
+
+  test("tags solid opaque border canvas as background and excludes it from default export", () => {
+    const w = 120;
+    const h = 120;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    const bg = parseHex("#FAF6F0")!;
+    const fg = parseHex("#2A8C82")!;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const c = x >= 35 && x < 85 && y >= 35 && y < 85 ? fg : bg;
+        rgba[i] = c.r;
+        rgba[i + 1] = c.g;
+        rgba[i + 2] = c.b;
+        rgba[i + 3] = 255;
+      }
+    }
+    const res = extractPaletteAndGradients(rgba, w, h);
+    const bgSwatch = res.swatches.find((s) => s.hex === "#FAF6F0");
+    expect(bgSwatch).toBeDefined();
+    expect(bgSwatch!.role).toBe("background");
+    expect(bgSwatch!.included).toBe(false);
+    expect(res.swatches.find((s) => s.hex === "#2A8C82")?.included).toBe(true);
   });
 
   test("detects radial gradient accurately", () => {
