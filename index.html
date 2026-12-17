@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f6f3ec" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#16171c" media="(prefers-color-scheme: dark)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Piyosuke" />
+    <title>Piyosuke — Chicken Smoothie Oekaki Palette &amp; Gradient Studio</title>
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <svg class="brand-mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <rect width="36" height="36" rx="10" fill="#D96B27" />
+            <circle cx="18" cy="19" r="9.5" fill="#FFF7E6" />
+            <circle cx="15" cy="17.5" r="1.6" fill="#2B1C19" />
+            <circle cx="21" cy="17.5" r="1.6" fill="#2B1C19" />
+            <path d="M16.2 21.2L18 23.2L19.8 21.2Z" fill="#D96B27" />
+            <rect x="6" y="29" width="7" height="3.5" rx="1.5" fill="#38BDF8" />
+            <rect x="14.5" y="29" width="7" height="3.5" rx="1.5" fill="#FACC15" />
+            <rect x="23" y="29" width="7" height="3.5" rx="1.5" fill="#A855F7" />
+          </svg>
+          <div>
+            <span class="brand-title">Piyosuke</span>
+            <span class="brand-sub">Chicken Smoothie Oekaki Palette &amp; Gradients</span>
+          </div>
+        </div>
+
+        <div class="mode-tabs" role="tablist" aria-label="Workspace mode">
+          <button type="button" id="tab-extract" class="mode-tab active" role="tab" aria-selected="true">
+            Extract Palette
+          </button>
+          <button type="button" id="tab-compare" class="mode-tab" role="tab" aria-selected="false">
+            Compare WIP
+          </button>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" id="btn-help" class="btn btn-xs" title="How to import into Oekaki">
+            Oekaki Guide
+          </button>
+          <button type="button" id="btn-theme" class="btn btn-xs" title="Toggle light/dark studio">
+            ☾ Dark
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <!-- Left column: Reference / WIP Canvas Inspector -->
+        <section class="panel canvas-panel" aria-label="Artwork inspector">
+          <div class="panel-header">
+            <span id="canvas-title" class="panel-title">Reference Artwork</span>
+            <div class="toolbar-row">
+              <button type="button" id="btn-replace-image" class="btn btn-xs">Open Image…</button>
+              <button type="button" id="btn-loupe" class="btn btn-xs" title="Drag/touch 9×9 pixel loupe to sample exact full-res hex">
+                Loupe
+              </button>
+              <button type="button" id="btn-crop-roi" class="btn btn-xs hidden" title="Drag box around character to ignore Oekaki toolbars & UI chrome">
+                Crop Area
+              </button>
+              <button type="button" id="btn-peek-ref" class="btn btn-xs hidden" title="Toggle between WIP canvas and Reference artwork">
+                Peek Ref
+              </button>
+              <button type="button" id="btn-heatmap" class="btn btn-xs btn-active hidden" title="Toggle drift heatmap overlay">
+                Drift Map
+              </button>
+              <button type="button" id="btn-clear-highlight" class="btn btn-xs btn-soft hidden">
+                Clear Mask
+              </button>
+            </div>
+          </div>
+
+          <div class="controls-strip">
+            <div class="toolbar-row" aria-label="Zoom">
+              <button type="button" class="btn btn-xs btn-active" data-zoom="fit">Fit</button>
+              <button type="button" class="btn btn-xs" data-zoom="1">1×</button>
+              <button type="button" class="btn btn-xs" data-zoom="2">2×</button>
+              <button type="button" class="btn btn-xs" data-zoom="4">4×</button>
+            </div>
+            <div class="toolbar-row" aria-label="Canvas backdrop">
+              <button type="button" class="btn btn-xs btn-active" data-backdrop="checker" title="Transparency checkerboard">Grid</button>
+              <button type="button" class="btn btn-xs" data-backdrop="gray" title="Neutral 50% gray for color accuracy">Gray</button>
+              <button type="button" class="btn btn-xs" data-backdrop="dark" title="Dark backdrop">Dark</button>
+              <button type="button" class="btn btn-xs" data-backdrop="light" title="Light paper backdrop">Light</button>
+            </div>
+          </div>
+
+          <div id="compare-ref-banner" class="compare-ref-banner hidden">
+            <span id="compare-ref-banner-text">Viewing Reference Artwork</span>
+            <button type="button" id="btn-back-to-wip" class="btn btn-xs">Back to WIP</button>
+          </div>
+
+          <div id="canvas-viewport" class="canvas-viewport">
+            <div id="dropzone" class="dropzone">
+              <h2 id="dropzone-title">Load a character reference</h2>
+              <p id="dropzone-desc">
+                Drop, paste, or pick an existing artwork to extract exact flat hex codes &amp; gradients for ChickenPaint Oekaki.
+              </p>
+              <div class="dropzone-actions">
+                <button type="button" id="btn-choose-file" class="btn btn-primary">Choose Image…</button>
+                <button type="button" id="btn-paste-image" class="btn">Paste Image</button>
+                <button type="button" id="btn-load-demo" class="btn btn-soft">Try Demo Character</button>
+                <button type="button" id="btn-load-aco" class="btn">Load .aco</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="canvas-footer">
+            <span id="canvas-footer-info">Drop, paste, or choose a PNG/JPG/WebP</span>
+            <span id="live-sample" class="live-sample-pill"></span>
+          </div>
+        </section>
+
+        <!-- Right column: Extract Palette Rail -->
+        <div id="rail-extract" class="rail">
+          <section class="panel export-card" aria-label="Export to ChickenPaint">
+            <div class="export-primary-row">
+              <button type="button" id="btn-export-aco" class="btn btn-primary" disabled>
+                Download .aco for ChickenPaint
+              </button>
+            </div>
+            <div class="export-secondary-row">
+              <button type="button" id="btn-copy-hex" class="btn" disabled>Copy Hexes</button>
+              <button type="button" id="btn-toggle-hash" class="btn" title="Toggle # prefix when copying hex codes">
+                Format: #HEX
+              </button>
+              <button type="button" id="btn-copy-bbcode" class="btn" disabled>Copy CS BBCode</button>
+            </div>
+            <div id="aco-preview-strip" class="aco-preview-strip hidden" aria-label="ChickenPaint swatch order preview"></div>
+            <p class="export-hint">
+              In Oekaki: open <strong>Color swatches</strong> → <code>⚙</code> → <strong>Load swatches from your computer…</strong> (works from iPad Files too).
+            </p>
+          </section>
+
+          <section class="panel" aria-label="Detected gradients">
+            <div class="panel-header">
+              <span class="panel-title">Detected Gradients (<span id="gradient-count">0</span>)</span>
+            </div>
+            <div id="gradient-list" class="gradient-list"></div>
+          </section>
+
+          <section class="panel" aria-label="Extracted flat swatches">
+            <div class="panel-header">
+              <span class="panel-title">Flat Swatches (<span id="swatch-count">0</span>)</span>
+              <form id="add-hex-form" class="add-hex-form">
+                <input
+                  id="add-hex-input"
+                  class="add-hex-input"
+                  type="text"
+                  placeholder="#FF6699"
+                  maxlength="7"
+                  aria-label="Add hex color"
+                />
+                <button type="submit" class="btn btn-xs">+ Add</button>
+              </form>
+            </div>
+            <div class="controls-strip">
+              <label class="slider-group">
+                <span>Merge tolerance</span>
+                <input id="tol-slider" type="range" min="8" max="60" value="22" />
+                <code id="tol-label">0.022</code>
+              </label>
+              <span style="font-size: 11px; color: var(--muted)">Tap swatch to copy hex &amp; highlight</span>
+            </div>
+            <div id="swatch-grid" class="swatch-grid"></div>
+          </section>
+        </div>
+
+        <!-- Right column: Compare WIP Rail -->
+        <div id="rail-compare" class="rail hidden">
+          <section class="panel" aria-label="WIP Color Drift Check">
+            <div class="panel-header">
+              <span class="panel-title">WIP vs Reference Color Check</span>
+            </div>
+            <div id="compare-body"></div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <!-- Hidden file inputs -->
+    <input id="file-input" type="file" accept="image/*" class="hidden" />
+    <input id="wip-file-input" type="file" accept="image/*" class="hidden" />
+    <input id="aco-input" type="file" accept=".aco" class="hidden" />
+
+    <!-- Oekaki Guide Modal -->
+    <div id="help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="help-title">
+      <div class="modal-card">
+        <h3 id="help-title">Using Piyosuke with Chicken Smoothie Oekaki</h3>
+        <p>Piyosuke never modifies Chicken Smoothie or the Oekaki editor—it uses ChickenPaint's native <code>.aco</code> swatch import and hex input.</p>
+        <ol>
+          <li><strong>Load your reference artwork</strong> here (Photos, Files, drag-and-drop, or Paste).</li>
+          <li><strong>Review flat colors &amp; gradients</strong>: tap any swatch or gradient bar to highlight where it appears on the character; choose how many gradient ramp steps to include (Stops / 3 / 5 / 7).</li>
+          <li><strong>Tap “Download .aco”</strong> (saves to Downloads / iPad Files).</li>
+          <li><strong>In Chicken Smoothie Oekaki (ChickenPaint)</strong>: open the <strong>Color swatches</strong> panel → tap the gear icon (<code>⚙</code>) → <strong>Load swatches from your computer…</strong> → pick the downloaded <code>.aco</code> file.</li>
+          <li><strong>Compare WIP screenshots</strong>: switch to <strong>Compare WIP</strong>, load your Oekaki screenshot, and use <strong>Crop Area</strong> to box just the character (ignoring toolbars) or tap any checklist swatch to peek where it belongs on the reference.</li>
+        </ol>
+        <p style="font-size: 12px; color: var(--muted)">
+          Tip: tap <strong>Share → Add to Home Screen</strong> on iPad Safari to install Piyosuke offline.
+        </p>
+        <div style="display: flex; justify-content: flex-end">
+          <button type="button" id="btn-help-close" class="btn btn-primary">Got it</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
