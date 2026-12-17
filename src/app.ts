@@ -4,7 +4,12 @@ import {
   readAco,
   writeAcoV1,
 } from "./core/aco.ts";
-import { compareWipAgainstReference, type ComparisonResult } from "./core/compare.ts";
+import {
+  compareWipAgainstReference,
+  findClosestReferenceColor,
+  type CompareRegion,
+  type ComparisonResult,
+} from "./core/compare.ts";
 import { generateDemoCharacter } from "./core/demo.ts";
 import {
   extractPaletteAndGradients,
@@ -19,14 +24,19 @@ import { CanvasInspector, type BackdropMode, type SampledPixel } from "./ui/canv
 
 interface LoadedImage {
   name: string;
+  /** Full-resolution sRGB display & Loupe buffer (never bilinearly downscaled). */
   width: number;
   height: number;
   rgba: Uint8ClampedArray;
+  /** Analysis buffer (identical to full-res <=1024px, else nearest-neighbor subsampled to avoid blended RGBs). */
+  analysisWidth: number;
+  analysisHeight: number;
+  analysisRgba: Uint8ClampedArray;
 }
 
 type AppMode = "extract" | "compare";
 
-const MAX_ANALYSIS_DIM = 768;
+const MAX_ANALYSIS_DIM = 1024;
 
 class PiyosukeApp {
   private mode: AppMode = "extract";
@@ -40,12 +50,20 @@ class PiyosukeApp {
 
   private mergeTolerance = 0.022;
   private compareTolerance = 0.032;
+  private ignoreCanvasBg = true;
+  private wipRoiDisplay: CompareRegion | null = null;
+  private cropMode = false;
+  private peekRefInCompare = false;
+  private peekRefLabel = "";
+
   private showHeatmap = true;
   private lockedHighlightOwner: number | null = null;
   private loupeMode = false;
+  private copyWithHash = true;
   private backdrop: BackdropMode = "checker";
   private zoom: "fit" | 1 | 2 | 4 = "fit";
 
+  private lastRemovedSwatch: { swatch: ExtractedSwatch; index: number } | null = null;
   private inspector!: CanvasInspector;
   private toastTimer: number | null = null;
 
@@ -55,6 +73,7 @@ class PiyosukeApp {
   private elThemeBtn!: HTMLButtonElement;
   private elHelpBtn!: HTMLButtonElement;
   private elHelpModal!: HTMLDivElement;
+  private elHelpCloseBtn!: HTMLButtonElement;
 
   private elCanvasTitle!: HTMLElement;
   private elCanvasViewport!: HTMLDivElement;
@@ -70,14 +89,20 @@ class PiyosukeApp {
   private elCanvasFooterInfo!: HTMLElement;
   private elLiveSample!: HTMLElement;
   private elLoupeBtn!: HTMLButtonElement;
+  private elCropRoiBtn!: HTMLButtonElement;
+  private elPeekRefBtn!: HTMLButtonElement;
   private elHeatmapBtn!: HTMLButtonElement;
   private elClearHighlightBtn!: HTMLButtonElement;
+  private elCompareRefBanner!: HTMLDivElement;
+  private elCompareRefBannerText!: HTMLElement;
 
   private elExtractRail!: HTMLDivElement;
   private elCompareRail!: HTMLDivElement;
   private elExportAcoBtn!: HTMLButtonElement;
   private elCopyHexBtn!: HTMLButtonElement;
+  private elToggleHashBtn!: HTMLButtonElement;
   private elCopyBbBtn!: HTMLButtonElement;
+  private elAcoPreviewStrip!: HTMLDivElement;
   private elSwatchCount!: HTMLElement;
   private elGradientCount!: HTMLElement;
   private elSwatchGrid!: HTMLDivElement;
@@ -95,6 +120,7 @@ class PiyosukeApp {
     this.inspector = new CanvasInspector(this.elCanvasViewport, {
       onPixelHover: (sample) => this.handlePixelHover(sample),
       onPixelPick: (sample) => this.handlePixelPick(sample),
+      onRoiChange: (roi) => this.handleRoiChange(roi),
     });
     this.bindEvents();
     this.registerServiceWorker();
@@ -115,6 +141,7 @@ class PiyosukeApp {
     this.elThemeBtn = $("btn-theme");
     this.elHelpBtn = $("btn-help");
     this.elHelpModal = $("help-modal");
+    this.elHelpCloseBtn = $("btn-help-close");
 
     this.elCanvasTitle = $("canvas-title");
     this.elCanvasViewport = $("canvas-viewport");
@@ -130,14 +157,20 @@ class PiyosukeApp {
     this.elCanvasFooterInfo = $("canvas-footer-info");
     this.elLiveSample = $("live-sample");
     this.elLoupeBtn = $("btn-loupe");
+    this.elCropRoiBtn = $("btn-crop-roi");
+    this.elPeekRefBtn = $("btn-peek-ref");
     this.elHeatmapBtn = $("btn-heatmap");
     this.elClearHighlightBtn = $("btn-clear-highlight");
+    this.elCompareRefBanner = $("compare-ref-banner");
+    this.elCompareRefBannerText = $("compare-ref-banner-text");
 
     this.elExtractRail = $("rail-extract");
     this.elCompareRail = $("rail-compare");
     this.elExportAcoBtn = $("btn-export-aco");
     this.elCopyHexBtn = $("btn-copy-hex");
+    this.elToggleHashBtn = $("btn-toggle-hash");
     this.elCopyBbBtn = $("btn-copy-bbcode");
+    this.elAcoPreviewStrip = $("aco-preview-strip");
     this.elSwatchCount = $("swatch-count");
     this.elGradientCount = $("gradient-count");
     this.elSwatchGrid = $("swatch-grid");
@@ -148,6 +181,25 @@ class PiyosukeApp {
     this.elAddHexInput = $("add-hex-input");
     this.elCompareBody = $("compare-body");
     this.elToast = $("toast");
+  }
+
+  private hasActivePalette(): boolean {
+    return this.swatches.some((s) => s.included) || this.gradients.some((g) => g.included);
+  }
+
+  private formatHexForCopy(hex: string): string {
+    return this.copyWithHash ? hex : hex.replace(/^#/, "");
+  }
+
+  private openHelpModal(): void {
+    this.elHelpModal.classList.remove("hidden");
+    this.elHelpCloseBtn.focus();
+  }
+
+  private closeHelpModal(): void {
+    if (this.elHelpModal.classList.contains("hidden")) return;
+    this.elHelpModal.classList.add("hidden");
+    this.elHelpBtn.focus();
   }
 
   private bindEvents(): void {
@@ -163,24 +215,28 @@ class PiyosukeApp {
     this.elThemeBtn.textContent =
       document.documentElement.getAttribute("data-theme") === "dark" ? "☀ Light" : "☾ Dark";
 
-    this.elHelpBtn.addEventListener("click", () => this.elHelpModal.classList.remove("hidden"));
-    document.getElementById("btn-help-close")?.addEventListener("click", () => {
-      this.elHelpModal.classList.add("hidden");
-    });
+    this.elHelpBtn.addEventListener("click", () => this.openHelpModal());
+    this.elHelpCloseBtn.addEventListener("click", () => this.closeHelpModal());
     this.elHelpModal.addEventListener("click", (e) => {
-      if (e.target === this.elHelpModal) this.elHelpModal.classList.add("hidden");
+      if (e.target === this.elHelpModal) this.closeHelpModal();
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !this.elHelpModal.classList.contains("hidden")) {
+        e.preventDefault();
+        this.closeHelpModal();
+      }
     });
 
     // Image loading controls
     document.getElementById("btn-choose-file")?.addEventListener("click", () => {
-      if (this.mode === "compare" && this.refImage) {
+      if (this.mode === "compare" && (this.refImage || this.hasActivePalette())) {
         this.elWipFileInput.click();
       } else {
         this.elFileInput.click();
       }
     });
-    document.getElementById("btn-replace-image")?.addEventListener("click", () => {
-      if (this.mode === "compare") {
+    this.elReplaceImageBtn.addEventListener("click", () => {
+      if (this.mode === "compare" && !this.peekRefInCompare) {
         this.elWipFileInput.click();
       } else {
         this.elFileInput.click();
@@ -222,7 +278,8 @@ class PiyosukeApp {
       if (file.name.toLowerCase().endsWith(".aco")) {
         void this.importAcoFile(file);
       } else if (file.type.startsWith("image/")) {
-        void this.loadImageFile(file, this.mode === "compare" && this.refImage ? "wip" : "ref");
+        const target = this.mode === "compare" && (this.refImage || this.hasActivePalette()) ? "wip" : "ref";
+        void this.loadImageFile(file, target);
       }
     });
 
@@ -236,14 +293,15 @@ class PiyosukeApp {
           const blob = item.getAsFile();
           if (blob) {
             e.preventDefault();
-            void this.loadImageFile(blob, this.mode === "compare" && this.refImage ? "wip" : "ref");
+            const target = this.mode === "compare" && (this.refImage || this.hasActivePalette()) ? "wip" : "ref";
+            void this.loadImageFile(blob, target);
             return;
           }
         }
       }
     });
 
-    // Canvas toolbar: zoom, backdrop, loupe, heatmap
+    // Canvas toolbar: zoom, backdrop, loupe, crop ROI, peek ref, heatmap
     document.querySelectorAll<HTMLButtonElement>("[data-zoom]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const val = btn.dataset.zoom!;
@@ -263,11 +321,46 @@ class PiyosukeApp {
 
     this.elLoupeBtn.addEventListener("click", () => {
       this.loupeMode = !this.loupeMode;
+      if (this.loupeMode && this.cropMode) {
+        this.cropMode = false;
+        this.elCropRoiBtn.classList.remove("btn-active");
+      }
       this.inspector.setLoupeMode(this.loupeMode);
       this.elLoupeBtn.classList.toggle("btn-active", this.loupeMode);
       if (this.loupeMode) {
-        this.showToast("Loupe active — drag/tap image to sample & add color");
+        this.showToast("Loupe active — drag on image to sample exact full-res hex");
       }
+    });
+
+    this.elCropRoiBtn.addEventListener("click", () => {
+      this.cropMode = !this.cropMode;
+      if (this.cropMode) {
+        this.peekRefInCompare = false;
+        if (this.loupeMode) {
+          this.loupeMode = false;
+          this.elLoupeBtn.classList.remove("btn-active");
+        }
+      }
+      this.inspector.setCropMode(this.cropMode);
+      this.elCropRoiBtn.classList.toggle("btn-active", this.cropMode);
+      this.syncCanvasImage();
+      if (this.cropMode) {
+        this.showToast("Drag a box around your character to ignore Oekaki toolbars");
+      }
+    });
+
+    this.elPeekRefBtn.addEventListener("click", () => {
+      if (!this.refImage) return;
+      this.peekRefInCompare = !this.peekRefInCompare;
+      this.peekRefLabel = "Viewing Reference Artwork";
+      if (!this.peekRefInCompare) this.lockedHighlightOwner = null;
+      this.syncCanvasImage();
+    });
+
+    document.getElementById("btn-back-to-wip")?.addEventListener("click", () => {
+      this.peekRefInCompare = false;
+      this.lockedHighlightOwner = null;
+      this.syncCanvasImage();
     });
 
     this.elHeatmapBtn.addEventListener("click", () => {
@@ -279,7 +372,7 @@ class PiyosukeApp {
     this.elClearHighlightBtn.addEventListener("click", () => {
       this.lockedHighlightOwner = null;
       this.syncCanvasOverlay();
-      this.renderPaletteLists();
+      this.syncHighlightClasses();
     });
 
     // Sensitivity slider
@@ -303,22 +396,36 @@ class PiyosukeApp {
       this.elAddHexInput.value = "";
     });
 
-    // Exports
+    // Exports & hex prefix format
     this.elExportAcoBtn.addEventListener("click", () => this.downloadAco());
     this.elCopyHexBtn.addEventListener("click", () => this.copyHexExport());
+    this.elToggleHashBtn.addEventListener("click", () => {
+      this.copyWithHash = !this.copyWithHash;
+      this.elToggleHashBtn.textContent = this.copyWithHash ? "Format: #HEX" : "Format: HEX";
+      this.showToast(this.copyWithHash ? "Copying hex with # prefix" : "Copying bare RRGGBB (no #)");
+    });
     this.elCopyBbBtn.addEventListener("click", () => this.copyBbcodeExport());
   }
 
   private setMode(mode: AppMode): void {
     this.mode = mode;
     this.lockedHighlightOwner = null;
+    this.peekRefInCompare = false;
+    if (mode !== "compare" && this.cropMode) {
+      this.cropMode = false;
+      this.inspector.setCropMode(false);
+      this.elCropRoiBtn.classList.remove("btn-active");
+    }
+
     this.elModeExtract.classList.toggle("active", mode === "extract");
     this.elModeCompare.classList.toggle("active", mode === "compare");
+    this.elModeExtract.setAttribute("aria-selected", String(mode === "extract"));
+    this.elModeCompare.setAttribute("aria-selected", String(mode === "compare"));
+
     this.elExtractRail.classList.toggle("hidden", mode !== "extract");
     this.elCompareRail.classList.toggle("hidden", mode !== "compare");
-    this.elHeatmapBtn.classList.toggle("hidden", mode !== "compare");
 
-    if (mode === "compare" && this.wipImage && this.refImage) {
+    if (mode === "compare" && this.wipImage && this.hasActivePalette()) {
       this.runComparison();
     }
     this.syncCanvasImage();
@@ -336,7 +443,8 @@ class PiyosukeApp {
         const imgType = item.types.find((t) => t.startsWith("image/"));
         if (imgType) {
           const blob = await item.getType(imgType);
-          await this.loadImageFile(blob, this.mode === "compare" && this.refImage ? "wip" : "ref");
+          const target = this.mode === "compare" && (this.refImage || this.hasActivePalette()) ? "wip" : "ref";
+          await this.loadImageFile(blob, target);
           return;
         }
       }
@@ -349,32 +457,59 @@ class PiyosukeApp {
   private async loadImageFile(file: Blob, target: "ref" | "wip"): Promise<void> {
     try {
       const bitmap = await createImageBitmap(file);
-      const scale = Math.min(1, MAX_ANALYSIS_DIM / Math.max(bitmap.width, bitmap.height));
-      const w = Math.max(1, Math.round(bitmap.width * scale));
-      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const fullW = Math.max(1, bitmap.width);
+      const fullH = Math.max(1, bitmap.height);
 
-      const off = document.createElement("canvas");
-      off.width = w;
-      off.height = h;
-      const ctx = off.getContext("2d")!;
-      ctx.imageSmoothingEnabled = scale < 1;
-      ctx.drawImage(bitmap, 0, 0, w, h);
+      // 1. Decode exact full-resolution sRGB pixels for display & 9x9 Loupe (no blurring!)
+      const fullCanvas = document.createElement("canvas");
+      fullCanvas.width = fullW;
+      fullCanvas.height = fullH;
+      const fullCtx = fullCanvas.getContext("2d", { colorSpace: "srgb" })!;
+      fullCtx.drawImage(bitmap, 0, 0, fullW, fullH);
+      const fullRgba = fullCtx.getImageData(0, 0, fullW, fullH).data;
+
+      // 2. For very large sheets (>1024px), create a nearest-neighbor subsampled analysis buffer
+      //    so synthetic bilinear-blended colors are never invented for extraction/comparison.
+      let analysisWidth = fullW;
+      let analysisHeight = fullH;
+      let analysisRgba = fullRgba;
+      const scale = Math.min(1, MAX_ANALYSIS_DIM / Math.max(fullW, fullH));
+      if (scale < 1) {
+        analysisWidth = Math.max(1, Math.round(fullW * scale));
+        analysisHeight = Math.max(1, Math.round(fullH * scale));
+        const subCanvas = document.createElement("canvas");
+        subCanvas.width = analysisWidth;
+        subCanvas.height = analysisHeight;
+        const subCtx = subCanvas.getContext("2d", { colorSpace: "srgb" })!;
+        subCtx.imageSmoothingEnabled = false;
+        subCtx.drawImage(bitmap, 0, 0, analysisWidth, analysisHeight);
+        analysisRgba = subCtx.getImageData(0, 0, analysisWidth, analysisHeight).data;
+      }
       bitmap.close();
 
-      const data = ctx.getImageData(0, 0, w, h).data;
       const name = file instanceof File ? file.name.replace(/\.[^.]+$/, "") : "pasted-artwork";
-      const loaded: LoadedImage = { name, width: w, height: h, rgba: data };
+      const loaded: LoadedImage = {
+        name,
+        width: fullW,
+        height: fullH,
+        rgba: fullRgba,
+        analysisWidth,
+        analysisHeight,
+        analysisRgba,
+      };
 
       if (target === "ref") {
         this.refImage = loaded;
         this.lockedHighlightOwner = null;
         this.runExtraction();
         if (this.wipImage) this.runComparison();
-        this.showToast(`Loaded ${name} (${w}×${h})`);
+        this.showToast(`Loaded ${name} (${fullW}×${fullH})`);
       } else {
         this.wipImage = loaded;
+        this.wipRoiDisplay = null;
+        this.peekRefInCompare = false;
         this.runComparison();
-        this.showToast(`Loaded WIP ${name} (${w}×${h})`);
+        this.showToast(`Loaded WIP ${name} (${fullW}×${fullH})`);
       }
       this.syncCanvasImage();
       this.renderAll();
@@ -391,6 +526,9 @@ class PiyosukeApp {
         width: demo.width,
         height: demo.height,
         rgba: demo.rgba,
+        analysisWidth: demo.width,
+        analysisHeight: demo.height,
+        analysisRgba: demo.rgba,
       };
       this.lockedHighlightOwner = null;
       this.runExtraction();
@@ -399,7 +537,7 @@ class PiyosukeApp {
       this.renderAll();
       this.showToast("Loaded demo character reference");
     } else {
-      if (!this.refImage) {
+      if (!this.refImage && !this.hasActivePalette()) {
         this.loadDemo(false);
       }
       const wip = generateDemoCharacter(true);
@@ -408,7 +546,12 @@ class PiyosukeApp {
         width: wip.width,
         height: wip.height,
         rgba: wip.rgba,
+        analysisWidth: wip.width,
+        analysisHeight: wip.height,
+        analysisRgba: wip.rgba,
       };
+      this.wipRoiDisplay = null;
+      this.peekRefInCompare = false;
       this.runComparison();
       this.syncCanvasImage();
       this.renderAll();
@@ -442,7 +585,7 @@ class PiyosukeApp {
         });
         added++;
       }
-      this.renderAll();
+      this.onPaletteMutated();
       this.showToast(`Imported ${added} swatches from ${file.name}`);
     } catch {
       this.showToast("Failed to read .aco file");
@@ -451,10 +594,25 @@ class PiyosukeApp {
 
   private runExtraction(): void {
     if (!this.refImage) return;
+    // Preserve custom swatches, labels, and explicit exclusions across tolerance adjustments
     const customSwatches = this.swatches.filter((s) => s.role === "custom");
-    const res = extractPaletteAndGradients(this.refImage.rgba, this.refImage.width, this.refImage.height, {
-      mergeTolerance: this.mergeTolerance,
-    });
+    const prevByHex = new Map(this.swatches.map((s) => [s.hex, s]));
+
+    const res = extractPaletteAndGradients(
+      this.refImage.analysisRgba,
+      this.refImage.analysisWidth,
+      this.refImage.analysisHeight,
+      { mergeTolerance: this.mergeTolerance },
+    );
+
+    for (const sw of res.swatches) {
+      const prev = prevByHex.get(sw.hex);
+      if (prev) {
+        if (prev.label) sw.label = prev.label;
+        sw.included = prev.included;
+      }
+    }
+
     this.extraction = res;
     this.swatches = [...res.swatches, ...customSwatches];
     this.gradients = res.gradients;
@@ -463,33 +621,97 @@ class PiyosukeApp {
     this.renderAll();
   }
 
+  private mapRoiToAnalysis(img: LoadedImage, roi: CompareRegion | null): CompareRegion | null {
+    if (!roi) return null;
+    if (img.width === img.analysisWidth && img.height === img.analysisHeight) return roi;
+    const sx = img.analysisWidth / img.width;
+    const sy = img.analysisHeight / img.height;
+    return {
+      x: Math.floor(roi.x * sx),
+      y: Math.floor(roi.y * sy),
+      width: Math.max(1, Math.ceil(roi.width * sx)),
+      height: Math.max(1, Math.ceil(roi.height * sy)),
+    };
+  }
+
   private runComparison(): void {
-    if (!this.wipImage) {
+    if (!this.wipImage || !this.hasActivePalette()) {
       this.comparison = null;
       return;
     }
     this.comparison = compareWipAgainstReference(
-      this.wipImage.rgba,
-      this.wipImage.width,
-      this.wipImage.height,
+      this.wipImage.analysisRgba,
+      this.wipImage.analysisWidth,
+      this.wipImage.analysisHeight,
       this.swatches,
       this.gradients,
-      this.compareTolerance,
+      {
+        matchTolerance: this.compareTolerance,
+        roi: this.mapRoiToAnalysis(this.wipImage, this.wipRoiDisplay),
+        ignoreCanvasBg: this.ignoreCanvasBg,
+      },
     );
+  }
+
+  private onPaletteMutated(): void {
+    if (this.wipImage) {
+      this.runComparison();
+    }
+    this.syncCanvasOverlay();
+    this.renderAll();
+  }
+
+  private handleRoiChange(roi: CompareRegion | null): void {
+    this.wipRoiDisplay = roi;
+    if (this.cropMode) {
+      this.cropMode = false;
+      this.inspector.setCropMode(false);
+      this.elCropRoiBtn.classList.remove("btn-active");
+    }
+    this.runComparison();
+    this.syncCanvasOverlay();
+    this.renderComparePanel();
+    if (roi) {
+      this.showToast(`Cropped check area: ${roi.width}×${roi.height}px`);
+    } else {
+      this.showToast("Cleared crop area (checking full WIP)");
+    }
   }
 
   private syncCanvasImage(): void {
     const isCompare = this.mode === "compare";
-    this.elReplaceImageBtn.textContent = isCompare ? "Open WIP…" : "Open Image…";
-    const active = isCompare ? this.wipImage : this.refImage;
+    const showingRefInCompare = isCompare && this.peekRefInCompare && this.refImage !== null;
+    const active = showingRefInCompare ? this.refImage : isCompare ? this.wipImage : this.refImage;
+
+    this.elReplaceImageBtn.textContent = isCompare && !showingRefInCompare ? "Open WIP…" : "Open Image…";
+    this.elHeatmapBtn.classList.toggle("hidden", !isCompare || showingRefInCompare || !this.wipImage);
+    this.elCropRoiBtn.classList.toggle("hidden", !isCompare || showingRefInCompare || !this.wipImage);
+    this.elPeekRefBtn.classList.toggle("hidden", !isCompare || !this.refImage || !this.wipImage);
+    this.elPeekRefBtn.classList.toggle("btn-active", showingRefInCompare);
+    this.elCompareRefBanner.classList.toggle("hidden", !showingRefInCompare);
+    if (showingRefInCompare) {
+      this.elCompareRefBannerText.textContent = this.peekRefLabel || "Viewing Reference Artwork";
+    }
+
     if (active) {
       this.elDropzone.classList.add("hidden");
       this.inspector.setImage(active.rgba, active.width, active.height);
-      this.elCanvasTitle.textContent = isCompare ? `WIP Canvas — ${active.name}` : `Reference — ${active.name}`;
-      this.elCanvasFooterInfo.textContent = `${active.width}×${active.height}px · Drag/tap to inspect pixels`;
+      this.inspector.setRoi(isCompare && !showingRefInCompare ? this.wipRoiDisplay : null);
+      this.elCanvasTitle.textContent = showingRefInCompare
+        ? `Reference Peek — ${active.name}`
+        : isCompare
+          ? `WIP Canvas — ${active.name}`
+          : `Reference — ${active.name}`;
+      const zoomHint = this.loupeMode
+        ? "Loupe active: drag to sample"
+        : this.cropMode
+          ? "Drag box around character"
+          : "Tap to sample · Scroll/pinch to pan";
+      this.elCanvasFooterInfo.textContent = `${active.width}×${active.height}px · ${zoomHint}`;
       this.syncCanvasOverlay();
     } else {
       this.inspector.clearImage();
+      this.inspector.setRoi(null);
       this.elDropzone.classList.remove("hidden");
       this.elDropzoneTitle.textContent = isCompare ? "Load your new WIP canvas" : "Load a character reference";
       this.elDropzoneDesc.textContent = isCompare
@@ -503,21 +725,45 @@ class PiyosukeApp {
   }
 
   private syncCanvasOverlay(): void {
-    this.elClearHighlightBtn.classList.toggle("hidden", this.lockedHighlightOwner === null);
-    if (this.mode === "compare") {
-      if (this.comparison && this.showHeatmap) {
-        this.inspector.showDriftHeatmap(this.comparison.driftMap, this.compareTolerance);
+    const showingRef = this.mode === "extract" || (this.mode === "compare" && this.peekRefInCompare);
+    this.elClearHighlightBtn.classList.toggle("hidden", !showingRef || this.lockedHighlightOwner === null);
+
+    if (this.mode === "compare" && !this.peekRefInCompare) {
+      if (this.comparison && this.wipImage && this.showHeatmap) {
+        this.inspector.showDriftHeatmap(
+          this.comparison.driftMap,
+          this.wipImage.analysisWidth,
+          this.wipImage.analysisHeight,
+          this.compareTolerance,
+        );
       } else {
         this.inspector.clearOverlay();
       }
       return;
     }
 
-    if (this.extraction && this.lockedHighlightOwner !== null) {
-      this.inspector.highlightOwner(this.extraction.pixelOwner, this.lockedHighlightOwner);
+    if (this.extraction && this.refImage && this.lockedHighlightOwner !== null) {
+      this.inspector.highlightOwner(
+        this.extraction.pixelOwner,
+        this.refImage.analysisWidth,
+        this.refImage.analysisHeight,
+        this.refImage.analysisRgba,
+        this.lockedHighlightOwner,
+      );
     } else {
       this.inspector.clearOverlay();
     }
+  }
+
+  private syncHighlightClasses(): void {
+    this.elSwatchGrid.querySelectorAll<HTMLElement>("[data-owner-idx]").forEach((el) => {
+      const owner = Number(el.dataset.ownerIdx);
+      el.classList.toggle("highlighted", this.lockedHighlightOwner !== null && owner === this.lockedHighlightOwner);
+    });
+    this.elGradientList.querySelectorAll<HTMLElement>("[data-owner-idx]").forEach((el) => {
+      const owner = Number(el.dataset.ownerIdx);
+      el.classList.toggle("highlighted", this.lockedHighlightOwner !== null && owner === this.lockedHighlightOwner);
+    });
   }
 
   private handlePixelHover(sample: SampledPixel | null): void {
@@ -530,27 +776,26 @@ class PiyosukeApp {
 
   private handlePixelPick(sample: SampledPixel): void {
     if (sample.alpha < 16) return;
-    if (this.mode === "compare" && this.swatches.length > 0) {
-      // Find closest reference color to tapped WIP pixel
-      const lab = rgbToOklab(sample.rgb.r, sample.rgb.g, sample.rgb.b);
-      let best = this.swatches[0]!;
-      let bestD = Infinity;
-      for (const s of this.swatches) {
-        const d = Math.hypot(lab.L - s.lab.L, lab.a - s.lab.a, lab.b - s.lab.b);
-        if (d < bestD) {
-          bestD = d;
-          best = s;
-        }
-      }
-      void this.copyText(best.hex, `WIP ${sample.hex} → Copied closest ref ${best.hex} (ΔE ${bestD.toFixed(3)})`);
+    if (this.mode === "compare" && !this.peekRefInCompare) {
+      const match = findClosestReferenceColor(sample.rgb, this.swatches, this.gradients);
+      if (!match) return;
+      const copied = this.formatHexForCopy(match.hex);
+      const kindTag = match.source === "gradient" ? " gradient" : "";
+      void this.copyText(
+        copied,
+        `WIP ${sample.hex} → Copied closest${kindTag} ref ${copied} (ΔE ${match.deltaE.toFixed(3)})`,
+      );
       return;
     }
 
-    // In extract mode: copy hex, and if loupe mode is active also pin as custom swatch
-    if (this.loupeMode) {
+    // In extract mode (or peeking reference): copy hex, and if loupe mode is active also pin as custom swatch
+    const copied = this.formatHexForCopy(sample.hex);
+    if (this.loupeMode && this.mode === "extract") {
       this.addCustomSwatch(sample.rgb);
+      void this.copyText(copied, `Pinned & copied ${copied}`);
+    } else {
+      void this.copyText(copied, `Copied ${copied}`);
     }
-    void this.copyText(sample.hex, this.loupeMode ? `Pinned & copied ${sample.hex}` : `Copied ${sample.hex}`);
   }
 
   private addCustomSwatch(rgb: RGB): void {
@@ -558,7 +803,7 @@ class PiyosukeApp {
     const exists = this.swatches.find((s) => s.hex === hex);
     if (exists) {
       exists.included = true;
-      this.renderAll();
+      this.onPaletteMutated();
       this.showToast(`${hex} is already in palette`);
       return;
     }
@@ -572,12 +817,12 @@ class PiyosukeApp {
       role: "custom",
       included: true,
     });
-    this.renderAll();
+    this.onPaletteMutated();
   }
 
   /**
    * Collect ordered RGB list to write into ChickenPaint .aco:
-   * included flat swatches first, then included gradient stops/ramps (deduplicating exact adjacent hexes).
+   * included flat swatches first, then included gradient stops/ramps (deduplicating exact hexes).
    */
   private getExportColors(): RGB[] {
     const out: RGB[] = [];
@@ -625,12 +870,16 @@ class PiyosukeApp {
   private copyHexExport(): void {
     const colors = this.getExportColors();
     if (colors.length === 0) return;
-    void this.copyText(formatHexList(colors), `Copied ${colors.length} hex codes`);
+    void this.copyText(formatHexList(colors, this.copyWithHash), `Copied ${colors.length} hex codes`);
   }
 
   private copyBbcodeExport(): void {
-    const flat = this.swatches.filter((s) => s.included).map((s) => ({ rgb: s.rgb, label: s.role === "lineart" ? "lineart" : undefined }));
-    const grads = this.gradients.filter((g) => g.included).map((g) => ({ stops: g.stops.map((s) => s.rgb) }));
+    const flat = this.swatches
+      .filter((s) => s.included)
+      .map((s) => ({ rgb: s.rgb, label: s.label || (s.role === "lineart" ? "lineart" : undefined) }));
+    const grads = this.gradients
+      .filter((g) => g.included)
+      .map((g) => ({ stops: g.stops.map((s) => s.rgb), label: g.label }));
     if (flat.length === 0 && grads.length === 0) return;
     void this.copyText(formatChickenSmoothieBBCode(flat, grads), "Copied Chicken Smoothie BBCode palette");
   }
@@ -640,7 +889,6 @@ class PiyosukeApp {
       await navigator.clipboard.writeText(text);
       this.showToast(message);
     } catch {
-      // Fallback for older Safari / non-HTTPS local file://
       const ta = document.createElement("textarea");
       ta.value = text;
       ta.style.position = "fixed";
@@ -653,13 +901,32 @@ class PiyosukeApp {
     }
   }
 
-  private showToast(message: string): void {
-    this.elToast.textContent = message;
+  private showToast(message: string, undoAction?: { label: string; onUndo: () => void }): void {
+    this.elToast.innerHTML = "";
+    const span = document.createElement("span");
+    span.textContent = message;
+    this.elToast.appendChild(span);
+
+    if (undoAction) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-undo";
+      btn.textContent = undoAction.label;
+      btn.addEventListener("click", () => {
+        undoAction.onUndo();
+        this.elToast.classList.remove("visible");
+      });
+      this.elToast.appendChild(btn);
+    }
+
     this.elToast.classList.add("visible");
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => {
-      this.elToast.classList.remove("visible");
-    }, 2400);
+    this.toastTimer = window.setTimeout(
+      () => {
+        this.elToast.classList.remove("visible");
+      },
+      undoAction ? 5000 : 2400,
+    );
   }
 
   private renderAll(): void {
@@ -669,12 +936,29 @@ class PiyosukeApp {
   }
 
   private renderExportBar(): void {
-    const exportCount = this.getExportColors().length;
+    const colors = this.getExportColors();
+    const exportCount = colors.length;
     this.elExportAcoBtn.disabled = exportCount === 0;
     this.elExportAcoBtn.textContent =
       exportCount > 0 ? `Download .aco (${exportCount} swatches)` : "Download .aco for ChickenPaint";
     this.elCopyHexBtn.disabled = exportCount === 0;
     this.elCopyBbBtn.disabled = exportCount === 0;
+
+    // Preview exact ordered swatch grid written into ChickenPaint .aco
+    this.elAcoPreviewStrip.innerHTML = "";
+    if (exportCount === 0) {
+      this.elAcoPreviewStrip.classList.add("hidden");
+    } else {
+      this.elAcoPreviewStrip.classList.remove("hidden");
+      for (const rgb of colors) {
+        const dot = document.createElement("span");
+        dot.className = "aco-preview-dot";
+        const hex = rgbToHex(rgb);
+        dot.style.background = hex;
+        dot.title = hex;
+        this.elAcoPreviewStrip.appendChild(dot);
+      }
+    }
   }
 
   private renderPaletteLists(): void {
@@ -694,6 +978,7 @@ class PiyosukeApp {
         const ownerIdx = this.extraction ? this.extraction.swatches.findIndex((s) => s.id === sw.id) : -1;
         const card = document.createElement("div");
         card.className = "swatch-card";
+        if (ownerIdx !== -1) card.dataset.ownerIdx = String(ownerIdx);
         if (!sw.included) card.classList.add("excluded");
         if (ownerIdx !== -1 && this.lockedHighlightOwner === ownerIdx) card.classList.add("highlighted");
 
@@ -702,7 +987,7 @@ class PiyosukeApp {
         chip.className = "swatch-chip";
         chip.style.backgroundColor = sw.hex;
         chip.style.color = contrastInk(sw.rgb);
-        chip.title = `Tap to copy ${sw.hex} and highlight region`;
+        chip.title = `Tap to copy ${this.formatHexForCopy(sw.hex)} and highlight region`;
 
         const hexSpan = document.createElement("span");
         hexSpan.textContent = sw.hex;
@@ -713,18 +998,25 @@ class PiyosukeApp {
         chip.append(hexSpan, pctSpan);
 
         chip.addEventListener("click", () => {
-          void this.copyText(sw.hex, `Copied ${sw.hex}`);
+          const copied = this.formatHexForCopy(sw.hex);
+          void this.copyText(copied, `Copied ${copied}`);
           if (ownerIdx !== -1 && this.mode === "extract") {
             this.lockedHighlightOwner = this.lockedHighlightOwner === ownerIdx ? null : ownerIdx;
             this.syncCanvasOverlay();
-            this.renderPaletteLists();
+            this.syncHighlightClasses();
           }
         });
 
         if (ownerIdx !== -1) {
           card.addEventListener("mouseenter", () => {
-            if (this.mode === "extract" && this.extraction && this.lockedHighlightOwner === null) {
-              this.inspector.highlightOwner(this.extraction.pixelOwner, ownerIdx);
+            if (this.mode === "extract" && this.extraction && this.refImage && this.lockedHighlightOwner === null) {
+              this.inspector.highlightOwner(
+                this.extraction.pixelOwner,
+                this.refImage.analysisWidth,
+                this.refImage.analysisHeight,
+                this.refImage.analysisRgba,
+                ownerIdx,
+              );
             }
           });
           card.addEventListener("mouseleave", () => {
@@ -747,18 +1039,19 @@ class PiyosukeApp {
         const toggleBtn = document.createElement("button");
         toggleBtn.type = "button";
         toggleBtn.className = "mini-btn";
-        toggleBtn.title = sw.included ? "Exclude from .aco export" : "Include in .aco export";
+        toggleBtn.title = sw.included ? "Exclude from .aco & Compare" : "Include in .aco & Compare";
+        toggleBtn.setAttribute("aria-label", toggleBtn.title);
         toggleBtn.textContent = sw.included ? "✓" : "○";
         toggleBtn.addEventListener("click", () => {
           sw.included = !sw.included;
-          this.renderExportBar();
-          this.renderPaletteLists();
+          this.onPaletteMutated();
         });
 
         const upBtn = document.createElement("button");
         upBtn.type = "button";
         upBtn.className = "mini-btn";
         upBtn.title = "Move earlier";
+        upBtn.setAttribute("aria-label", "Move earlier");
         upBtn.textContent = "↑";
         upBtn.disabled = idx === 0;
         upBtn.addEventListener("click", () => {
@@ -766,6 +1059,23 @@ class PiyosukeApp {
           const tmp = this.swatches[idx - 1]!;
           this.swatches[idx - 1] = sw;
           this.swatches[idx] = tmp;
+          this.renderExportBar();
+          this.renderPaletteLists();
+        });
+
+        const downBtn = document.createElement("button");
+        downBtn.type = "button";
+        downBtn.className = "mini-btn";
+        downBtn.title = "Move later";
+        downBtn.setAttribute("aria-label", "Move later");
+        downBtn.textContent = "↓";
+        downBtn.disabled = idx === this.swatches.length - 1;
+        downBtn.addEventListener("click", () => {
+          if (idx >= this.swatches.length - 1) return;
+          const tmp = this.swatches[idx + 1]!;
+          this.swatches[idx + 1] = sw;
+          this.swatches[idx] = tmp;
+          this.renderExportBar();
           this.renderPaletteLists();
         });
 
@@ -773,17 +1083,44 @@ class PiyosukeApp {
         delBtn.type = "button";
         delBtn.className = "mini-btn danger";
         delBtn.title = "Remove swatch";
+        delBtn.setAttribute("aria-label", `Remove ${sw.hex}`);
         delBtn.textContent = "×";
         delBtn.addEventListener("click", () => {
+          this.lastRemovedSwatch = { swatch: sw, index: idx };
           this.swatches.splice(idx, 1);
           if (this.lockedHighlightOwner === ownerIdx) this.lockedHighlightOwner = null;
-          this.syncCanvasOverlay();
-          this.renderAll();
+          this.onPaletteMutated();
+          this.showToast(`Removed ${sw.hex}`, {
+            label: "Undo",
+            onUndo: () => {
+              if (!this.lastRemovedSwatch) return;
+              const { swatch, index } = this.lastRemovedSwatch;
+              this.lastRemovedSwatch = null;
+              this.swatches.splice(Math.min(index, this.swatches.length), 0, swatch);
+              this.onPaletteMutated();
+            },
+          });
         });
 
-        acts.append(toggleBtn, upBtn, delBtn);
+        acts.append(toggleBtn, upBtn, downBtn, delBtn);
         meta.append(role, acts);
-        card.append(chip, meta);
+
+        const labelRow = document.createElement("div");
+        labelRow.className = "swatch-label-row";
+        const labelInput = document.createElement("input");
+        labelInput.type = "text";
+        labelInput.className = "swatch-label-input";
+        labelInput.placeholder = "Label (e.g. Base fur)";
+        labelInput.maxLength = 28;
+        labelInput.value = sw.label ?? "";
+        labelInput.setAttribute("aria-label", `Label for ${sw.hex}`);
+        labelInput.addEventListener("input", () => {
+          const val = labelInput.value.trim();
+          sw.label = val || undefined;
+        });
+        labelRow.appendChild(labelInput);
+
+        card.append(chip, meta, labelRow);
         this.elSwatchGrid.appendChild(card);
       });
     }
@@ -802,6 +1139,7 @@ class PiyosukeApp {
         const ownerIdx = GRADIENT_OWNER_OFFSET + gi;
         const card = document.createElement("div");
         card.className = "gradient-card";
+        card.dataset.ownerIdx = String(ownerIdx);
         if (!gr.included) card.classList.add("excluded");
         if (this.lockedHighlightOwner === ownerIdx) card.classList.add("highlighted");
 
@@ -815,12 +1153,18 @@ class PiyosukeApp {
           if (this.mode !== "extract") return;
           this.lockedHighlightOwner = this.lockedHighlightOwner === ownerIdx ? null : ownerIdx;
           this.syncCanvasOverlay();
-          this.renderPaletteLists();
+          this.syncHighlightClasses();
         });
 
         card.addEventListener("mouseenter", () => {
-          if (this.mode === "extract" && this.extraction && this.lockedHighlightOwner === null) {
-            this.inspector.highlightOwner(this.extraction.pixelOwner, ownerIdx);
+          if (this.mode === "extract" && this.extraction && this.refImage && this.lockedHighlightOwner === null) {
+            this.inspector.highlightOwner(
+              this.extraction.pixelOwner,
+              this.refImage.analysisWidth,
+              this.refImage.analysisHeight,
+              this.refImage.analysisRgba,
+              ownerIdx,
+            );
           }
         });
         card.addEventListener("mouseleave", () => {
@@ -829,7 +1173,6 @@ class PiyosukeApp {
           }
         });
 
-        // Clickable stop pills
         const stopsRow = document.createElement("div");
         stopsRow.className = "gradient-stops-row";
         gr.stops.forEach((st, si) => {
@@ -842,21 +1185,24 @@ class PiyosukeApp {
           const pill = document.createElement("button");
           pill.type = "button";
           pill.className = "stop-pill";
-          pill.title = `Copy stop ${st.hex}`;
+          pill.title = `Copy stop ${this.formatHexForCopy(st.hex)}`;
           pill.innerHTML = `<span class="sample-dot" style="background:${st.hex}"></span>${st.hex}`;
-          pill.addEventListener("click", () => void this.copyText(st.hex, `Copied gradient stop ${st.hex}`));
+          pill.addEventListener("click", () => {
+            const copied = this.formatHexForCopy(st.hex);
+            void this.copyText(copied, `Copied gradient stop ${copied}`);
+          });
           stopsRow.appendChild(pill);
         });
 
-        // Controls row: kind/coverage + .aco ramp step selector + ramp preview + include toggle
         const ctrl = document.createElement("div");
         ctrl.className = "gradient-controls";
 
         const info = document.createElement("span");
+        const spaceTag = gr.interpSpace === "srgb" ? "sRGB" : "OKLab";
         info.textContent =
           gr.kind === "radial"
-            ? `Radial · ${(gr.coverage * 100).toFixed(1)}%`
-            : `Linear ${gr.angleDeg}° · ${(gr.coverage * 100).toFixed(1)}%`;
+            ? `Radial · ${(gr.coverage * 100).toFixed(1)}% · ${spaceTag}`
+            : `Linear ${gr.angleDeg}° · ${(gr.coverage * 100).toFixed(1)}% · ${spaceTag}`;
 
         const stepPills = document.createElement("div");
         stepPills.className = "step-pills";
@@ -891,8 +1237,11 @@ class PiyosukeApp {
           chip.type = "button";
           chip.className = "ramp-chip";
           chip.style.background = hex;
-          chip.title = `Copy ramp swatch ${hex}`;
-          chip.addEventListener("click", () => void this.copyText(hex, `Copied ramp swatch ${hex}`));
+          chip.title = `Copy ramp swatch ${this.formatHexForCopy(hex)}`;
+          chip.addEventListener("click", () => {
+            const copied = this.formatHexForCopy(hex);
+            void this.copyText(copied, `Copied ramp swatch ${copied}`);
+          });
           preview.appendChild(chip);
         }
 
@@ -902,8 +1251,7 @@ class PiyosukeApp {
         incBtn.textContent = gr.included ? "In .aco" : "Excluded";
         incBtn.addEventListener("click", () => {
           gr.included = !gr.included;
-          this.renderExportBar();
-          this.renderPaletteLists();
+          this.onPaletteMutated();
         });
 
         right.append(preview, incBtn);
@@ -917,16 +1265,21 @@ class PiyosukeApp {
   private renderComparePanel(): void {
     this.elCompareBody.innerHTML = "";
 
-    if (!this.refImage) {
+    if (!this.hasActivePalette()) {
       const p = document.createElement("p");
       p.className = "empty-note";
-      p.textContent = "Load a reference artwork first (in Extract mode) to compare your new WIP against it.";
+      p.textContent =
+        "Load a reference artwork or import an .aco palette first (in Extract mode) to compare your new WIP against it.";
       this.elCompareBody.appendChild(p);
       return;
     }
 
     const actions = document.createElement("div");
     actions.className = "controls-strip";
+
+    const leftBtns = document.createElement("div");
+    leftBtns.className = "toolbar-row";
+
     const loadWipBtn = document.createElement("button");
     loadWipBtn.type = "button";
     loadWipBtn.className = "btn btn-primary btn-xs";
@@ -939,7 +1292,41 @@ class PiyosukeApp {
     demoWipBtn.textContent = "Try Demo WIP";
     demoWipBtn.addEventListener("click", () => this.loadDemo(true));
 
-    actions.append(loadWipBtn, demoWipBtn);
+    leftBtns.append(loadWipBtn, demoWipBtn);
+
+    if (this.wipRoiDisplay) {
+      const clearCropBtn = document.createElement("button");
+      clearCropBtn.type = "button";
+      clearCropBtn.className = "btn btn-soft btn-xs";
+      clearCropBtn.textContent = "Clear Crop";
+      clearCropBtn.addEventListener("click", () => {
+        this.wipRoiDisplay = null;
+        this.inspector.setRoi(null);
+        this.runComparison();
+        this.syncCanvasOverlay();
+        this.renderComparePanel();
+      });
+      leftBtns.appendChild(clearCropBtn);
+    }
+
+    const bgToggle = document.createElement("label");
+    bgToggle.className = "slider-group";
+    bgToggle.style.cursor = "pointer";
+    const bgChk = document.createElement("input");
+    bgChk.type = "checkbox";
+    bgChk.checked = this.ignoreCanvasBg;
+    bgChk.addEventListener("change", () => {
+      this.ignoreCanvasBg = bgChk.checked;
+      this.runComparison();
+      this.syncCanvasOverlay();
+      this.renderComparePanel();
+    });
+    const bgSpan = document.createElement("span");
+    bgSpan.textContent = "Ignore canvas BG";
+    bgToggle.title = "Ignore dominant white/neutral border canvas background not in your active palette";
+    bgToggle.append(bgChk, bgSpan);
+
+    actions.append(leftBtns, bgToggle);
     this.elCompareBody.appendChild(actions);
 
     if (!this.comparison || !this.wipImage) {
@@ -953,7 +1340,7 @@ class PiyosukeApp {
 
     const cmp = this.comparison;
     const matchPct = Math.round(cmp.matchRate * 100);
-    const activeSwatches = this.swatches.filter((s) => s.role !== "background");
+    const activeSwatches = this.swatches.filter((s) => s.included);
     const usedCount = activeSwatches.filter((s) => cmp.usedSwatchIds.has(s.id)).length;
 
     const stats = document.createElement("div");
@@ -966,10 +1353,12 @@ class PiyosukeApp {
     `;
     this.elCompareBody.appendChild(stats);
 
-    // Reference swatch coverage checklist
+    // Reference swatch coverage checklist (tapping copies hex AND locates on reference when available)
     const covTitle = document.createElement("div");
     covTitle.className = "panel-header";
-    covTitle.innerHTML = `<span class="panel-title">Reference Swatch Checklist</span>`;
+    covTitle.innerHTML = `<span class="panel-title">Reference Swatch Checklist</span>${
+      this.refImage ? `<span style="font-size:11px;color:var(--muted)">Tap to copy &amp; locate on ref</span>` : ""
+    }`;
     this.elCompareBody.appendChild(covTitle);
 
     const covWrap = document.createElement("div");
@@ -977,12 +1366,25 @@ class PiyosukeApp {
     covWrap.style.paddingTop = "10px";
     for (const sw of activeSwatches) {
       const used = cmp.usedSwatchIds.has(sw.id);
+      const ownerIdx = this.extraction ? this.extraction.swatches.findIndex((s) => s.id === sw.id) : -1;
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "cov-chip" + (used ? "" : " missing");
-      chip.title = used ? `${sw.hex} detected in WIP` : `${sw.hex} not yet used — tap to copy`;
-      chip.innerHTML = `<span class="sample-dot" style="background:${sw.hex}"></span>${used ? "✓" : "○"} ${sw.hex}`;
-      chip.addEventListener("click", () => void this.copyText(sw.hex, `Copied ${sw.hex}`));
+      chip.title = used
+        ? `${sw.hex} detected in WIP — tap to copy${ownerIdx !== -1 ? " & locate on reference" : ""}`
+        : `${sw.hex} not yet used — tap to copy${ownerIdx !== -1 ? " & locate on reference" : ""}`;
+      const labelSuffix = sw.label ? ` ${sw.label}` : "";
+      chip.innerHTML = `<span class="sample-dot" style="background:${sw.hex}"></span>${used ? "✓" : "○"} ${sw.hex}${labelSuffix}`;
+      chip.addEventListener("click", () => {
+        const copied = this.formatHexForCopy(sw.hex);
+        void this.copyText(copied, `Copied ${copied}`);
+        if (this.refImage && ownerIdx !== -1) {
+          this.peekRefInCompare = true;
+          this.peekRefLabel = `Locating ${sw.hex}${labelSuffix} on Reference`;
+          this.lockedHighlightOwner = ownerIdx;
+          this.syncCanvasImage();
+        }
+      });
       covWrap.appendChild(chip);
     }
     this.elCompareBody.appendChild(covWrap);
@@ -1000,7 +1402,7 @@ class PiyosukeApp {
     if (cmp.driftedColors.length === 0) {
       const ok = document.createElement("p");
       ok.className = "empty-note";
-      ok.textContent = "All WIP regions match the reference palette within tolerance.";
+      ok.textContent = "All WIP regions match the active reference palette within tolerance.";
       driftList.appendChild(ok);
     } else {
       for (const d of cmp.driftedColors) {
@@ -1013,17 +1415,18 @@ class PiyosukeApp {
           <span class="drift-chip" style="background:${d.foundHex}" title="Found in WIP"></span>
           <span>${d.foundHex}</span>
           <span class="stop-arrow">→</span>
-          <span class="drift-chip" style="background:${d.closestRefHex}" title="Closest reference swatch"></span>
+          <span class="drift-chip" style="background:${d.closestRefHex}" title="Closest active reference"></span>
           <span>${d.closestRefHex}</span>
         `;
 
+        const copiedRef = this.formatHexForCopy(d.closestRefHex);
         const fixBtn = document.createElement("button");
         fixBtn.type = "button";
         fixBtn.className = "btn btn-soft btn-xs";
-        fixBtn.textContent = `Copy ${d.closestRefHex}`;
-        fixBtn.title = `ΔE ${d.deltaE.toFixed(3)} · ${(d.coverage * 100).toFixed(1)}% of WIP`;
+        fixBtn.textContent = `Copy ${copiedRef}`;
+        fixBtn.title = `ΔE ${d.deltaE.toFixed(3)} · ${(d.coverage * 100).toFixed(1)}% of checked area`;
         fixBtn.addEventListener("click", () =>
-          void this.copyText(d.closestRefHex, `Copied exact reference ${d.closestRefHex}`),
+          void this.copyText(copiedRef, `Copied exact reference ${copiedRef}`),
         );
 
         row.append(pair, fixBtn);

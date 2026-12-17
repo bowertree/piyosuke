@@ -1,5 +1,14 @@
-const CACHE_NAME = "piyosuke-v2";
-const ASSETS = ["./", "./index.html", "./styles.css", "./app.js", "./icon.svg", "./manifest.webmanifest"];
+const CACHE_NAME = "piyosuke-v3";
+const ASSETS = [
+  "./",
+  "./index.html",
+  "./styles.css",
+  "./app.js",
+  "./icon.svg",
+  "./icon-maskable.svg",
+  "./apple-touch-icon.png",
+  "./manifest.webmanifest",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

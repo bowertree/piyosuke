@@ -10,6 +10,7 @@
     <meta name="apple-mobile-web-app-title" content="Piyosuke" />
     <title>Piyosuke — Chicken Smoothie Oekaki Palette &amp; Gradient Studio</title>
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
@@ -59,8 +60,14 @@
             <span id="canvas-title" class="panel-title">Reference Artwork</span>
             <div class="toolbar-row">
               <button type="button" id="btn-replace-image" class="btn btn-xs">Open Image…</button>
-              <button type="button" id="btn-loupe" class="btn btn-xs" title="Touch/drag pixel loupe to sample & pin exact hex">
+              <button type="button" id="btn-loupe" class="btn btn-xs" title="Drag/touch 9×9 pixel loupe to sample exact full-res hex">
                 Loupe
+              </button>
+              <button type="button" id="btn-crop-roi" class="btn btn-xs hidden" title="Drag box around character to ignore Oekaki toolbars & UI chrome">
+                Crop Area
+              </button>
+              <button type="button" id="btn-peek-ref" class="btn btn-xs hidden" title="Toggle between WIP canvas and Reference artwork">
+                Peek Ref
               </button>
               <button type="button" id="btn-heatmap" class="btn btn-xs btn-active hidden" title="Toggle drift heatmap overlay">
                 Drift Map
@@ -84,6 +91,11 @@
               <button type="button" class="btn btn-xs" data-backdrop="dark" title="Dark backdrop">Dark</button>
               <button type="button" class="btn btn-xs" data-backdrop="light" title="Light paper backdrop">Light</button>
             </div>
+          </div>
+
+          <div id="compare-ref-banner" class="compare-ref-banner hidden">
+            <span id="compare-ref-banner-text">Viewing Reference Artwork</span>
+            <button type="button" id="btn-back-to-wip" class="btn btn-xs">Back to WIP</button>
           </div>
 
           <div id="canvas-viewport" class="canvas-viewport">
@@ -117,8 +129,12 @@
             </div>
             <div class="export-secondary-row">
               <button type="button" id="btn-copy-hex" class="btn" disabled>Copy Hexes</button>
+              <button type="button" id="btn-toggle-hash" class="btn" title="Toggle # prefix when copying hex codes">
+                Format: #HEX
+              </button>
               <button type="button" id="btn-copy-bbcode" class="btn" disabled>Copy CS BBCode</button>
             </div>
+            <div id="aco-preview-strip" class="aco-preview-strip hidden" aria-label="ChickenPaint swatch order preview"></div>
             <p class="export-hint">
               In Oekaki: open <strong>Color swatches</strong> → <code>⚙</code> → <strong>Load swatches from your computer…</strong> (works from iPad Files too).
             </p>
@@ -185,7 +201,7 @@
           <li><strong>Review flat colors &amp; gradients</strong>: tap any swatch or gradient bar to highlight where it appears on the character; choose how many gradient ramp steps to include (Stops / 3 / 5 / 7).</li>
           <li><strong>Tap “Download .aco”</strong> (saves to Downloads / iPad Files).</li>
           <li><strong>In Chicken Smoothie Oekaki (ChickenPaint)</strong>: open the <strong>Color swatches</strong> panel → tap the gear icon (<code>⚙</code>) → <strong>Load swatches from your computer…</strong> → pick the downloaded <code>.aco</code> file.</li>
-          <li><strong>On iPad</strong>: open Piyosuke in Safari <strong>Split View</strong> or <strong>Slide Over</strong> beside Oekaki to tap any swatch/stop to copy its <code>#RRGGBB</code> hex, or compare a WIP screenshot in <strong>Compare WIP</strong> mode.</li>
+          <li><strong>Compare WIP screenshots</strong>: switch to <strong>Compare WIP</strong>, load your Oekaki screenshot, and use <strong>Crop Area</strong> to box just the character (ignoring toolbars) or tap any checklist swatch to peek where it belongs on the reference.</li>
         </ol>
         <p style="font-size: 12px; color: var(--muted)">
           Tip: tap <strong>Share → Add to Home Screen</strong> on iPad Safari to install Piyosuke offline.

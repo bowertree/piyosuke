@@ -25,7 +25,14 @@ if (!result.success) {
 
 // 2. Copy static web / PWA files
 await cp(path.join(root, "src/styles.css"), path.join(distDir, "styles.css"));
-for (const file of ["index.html", "manifest.webmanifest", "sw.js", "icon.svg"]) {
+for (const file of [
+  "index.html",
+  "manifest.webmanifest",
+  "sw.js",
+  "icon.svg",
+  "icon-maskable.svg",
+  "apple-touch-icon.png",
+]) {
   await cp(path.join(publicDir, file), path.join(distDir, file));
 }
 

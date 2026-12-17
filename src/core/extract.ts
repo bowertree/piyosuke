@@ -41,6 +41,7 @@ export interface DetectedGradient {
   kind: "linear" | "radial";
   angleDeg: number; // CSS linear-gradient angle in degrees (for linear)
   stops: GradientStop[];
+  interpSpace: "srgb" | "oklab";
   pixelCount: number;
   coverage: number;
   rampSteps: number; // 0 = stops only, else N evenly spaced ramp swatches for .aco
@@ -94,12 +95,16 @@ export function sampleGradientSwatches(g: DetectedGradient): RGB[] {
   const out: RGB[] = [];
   for (let i = 0; i < n; i++) {
     const t = i / (n - 1);
-    out.push(sampleStopsAt(stops, t));
+    out.push(sampleStopsAt(stops, t, g.interpSpace));
   }
   return out;
 }
 
-export function sampleStopsAt(stops: readonly GradientStop[], t: number): RGB {
+export function sampleStopsAt(
+  stops: readonly GradientStop[],
+  t: number,
+  interpSpace: "srgb" | "oklab" = "oklab",
+): RGB {
   if (stops.length === 0) return { r: 0, g: 0, b: 0 };
   if (t <= stops[0]!.t) return stops[0]!.rgb;
   const last = stops[stops.length - 1]!;
@@ -111,7 +116,7 @@ export function sampleStopsAt(stops: readonly GradientStop[], t: number): RGB {
     if (t >= a.t && t <= b.t) {
       const span = b.t - a.t;
       const localT = span > 1e-6 ? (t - a.t) / span : 0;
-      return lerpRgbInOklab(a.rgb, b.rgb, localT);
+      return interpSpace === "srgb" ? lerpRgbInSrgb(a.rgb, b.rgb, localT) : lerpRgbInOklab(a.rgb, b.rgb, localT);
     }
   }
   return last.rgb;
@@ -355,8 +360,17 @@ export function extractPaletteAndGradients(
     kind: "linear" | "radial";
     angleDeg: number;
     stops: GradientStop[];
+    interpSpace: "srgb" | "oklab";
     pixels: Int32Array;
   }> = [];
+
+  // Reusable stamped scratch buffers for splitFlatAndVarying (avoids per-region full-frame allocations)
+  const splitScratch: SplitScratch = {
+    inRegion: new Int32Array(total),
+    varyingMask: new Int32Array(total),
+    visited: new Int32Array(total),
+    stamp: 0,
+  };
 
   const minGradientPixels = Math.max(80, Math.floor(opaquePixels * 0.0025));
 
@@ -405,7 +419,7 @@ export function extractPaletteAndGradients(
       // Check if a large portion of this smooth region is completely flat (e.g., flat cheek with
       // unoutlined soft airbrush blush inside it). If so, peel off the flat core and fit gradients
       // individually on each connected non-flat sub-region.
-      const split = splitFlatAndVarying(pix, labBuf, opaque, width, height);
+      const split = splitFlatAndVarying(pix, labBuf, width, height, splitScratch);
       if (split) {
         addFlatPixels(split.flatPixels);
         for (const sub of split.varyingRegions) {
@@ -449,6 +463,7 @@ export function extractPaletteAndGradients(
     kind: mg.kind,
     angleDeg: mg.angleDeg,
     stops: mg.stops,
+    interpSpace: mg.interpSpace,
     pixelCount: mg.pixelCount,
     coverage: mg.pixelCount / opaquePixels,
     rampSteps: mg.stops.length <= 2 ? 5 : 0, // 5-step ramp default for 2-stop, exact stops for multi-stop
@@ -564,6 +579,7 @@ function fitGradientOnRegion(
   kind: "linear" | "radial";
   angleDeg: number;
   stops: GradientStop[];
+  interpSpace: "srgb" | "oklab";
   pixels: Int32Array;
 } | null {
   const n = pixels.length;
@@ -727,6 +743,7 @@ function fitGradientOnRegion(
     kind,
     angleDeg,
     stops,
+    interpSpace: chosenFit.interpSpace,
     pixels,
   };
 }
@@ -796,6 +813,7 @@ function estimateRadialCenter(
 
 interface CurveFit {
   stops: GradientStop[];
+  interpSpace: "srgb" | "oklab";
   curveSpan: number;
   rmsError: number;
   rSquared: number;
@@ -964,7 +982,19 @@ function evaluateCurveAlongProjection(
   dedupStops[0]!.t = 0;
   dedupStops[dedupStops.length - 1]!.t = 1;
 
-  return { stops: dedupStops, curveSpan, rmsError, rSquared };
+  // Detect whether observed interior curve bins follow sRGB linear (ChickenPaint/CSS) or OKLab interpolation
+  let srgbErr = 0;
+  let oklabErr = 0;
+  for (let i = 1; i < curve.length - 1; i++) {
+    const pt = curve[i]!;
+    const srgbRgb = sampleStopsAt(dedupStops, pt.t, "srgb");
+    const okRgb = sampleStopsAt(dedupStops, pt.t, "oklab");
+    srgbErr += oklabDistSq(pt.lab, rgbToOklab(srgbRgb.r, srgbRgb.g, srgbRgb.b));
+    oklabErr += oklabDistSq(pt.lab, rgbToOklab(okRgb.r, okRgb.g, okRgb.b));
+  }
+  const interpSpace: "srgb" | "oklab" = srgbErr <= oklabErr ? "srgb" : "oklab";
+
+  return { stops: dedupStops, interpSpace, curveSpan, rmsError, rSquared };
 }
 
 function findClosestPixelInBin(
@@ -1008,24 +1038,32 @@ function findClosestPixelInBin(
  * embedded soft-shaded / airbrushed areas (e.g. unoutlined cheek blush).
  * Returns null if the region is predominantly varying (a genuine full-region gradient).
  */
+interface SplitScratch {
+  inRegion: Int32Array;
+  varyingMask: Int32Array;
+  visited: Int32Array;
+  stamp: number;
+}
+
 function splitFlatAndVarying(
   pixels: Int32Array,
   labBuf: Float32Array,
-  _opaque: Uint8Array,
   width: number,
   height: number,
+  scratch: SplitScratch,
 ): { flatPixels: number[]; varyingRegions: Int32Array[] } | null {
   const n = pixels.length;
-  const total = width * height;
-  const inRegion = new Uint8Array(total);
+  const mark = ++scratch.stamp;
+  const { inRegion, varyingMask, visited } = scratch;
+
   for (let i = 0; i < n; i++) {
-    inRegion[pixels[i]!] = 1;
+    inRegion[pixels[i]!] = mark;
   }
 
-  const FLAT_R6_SQ = 0.0025 * 0.0025;
+  const FLAT_R2_SQ = 0.0025 * 0.0025;
   const flatPixels: number[] = [];
-  const varyingMask = new Uint8Array(total);
   const varyingList: number[] = [];
+  const stride2Y = width * 2;
 
   for (let i = 0; i < n; i++) {
     const idx = pixels[i]!;
@@ -1037,27 +1075,31 @@ function splitFlatAndVarying(
     const b = labBuf[o + 2]!;
 
     let maxD2 = 0;
-    const offsets: Array<[number, number]> = [
-      [-2, 0],
-      [2, 0],
-      [0, -2],
-      [0, 2],
-    ];
-    for (const [dx, dy] of offsets) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-      const ni = ny * width + nx;
-      if (!inRegion[ni]) continue;
-      const no = ni * 3;
+    if (x >= 2 && inRegion[idx - 2] === mark) {
+      const no = (idx - 2) * 3;
+      const d2 = (labBuf[no]! - L) ** 2 + (labBuf[no + 1]! - a) ** 2 + (labBuf[no + 2]! - b) ** 2;
+      if (d2 > maxD2) maxD2 = d2;
+    }
+    if (x + 2 < width && inRegion[idx + 2] === mark) {
+      const no = (idx + 2) * 3;
+      const d2 = (labBuf[no]! - L) ** 2 + (labBuf[no + 1]! - a) ** 2 + (labBuf[no + 2]! - b) ** 2;
+      if (d2 > maxD2) maxD2 = d2;
+    }
+    if (y >= 2 && inRegion[idx - stride2Y] === mark) {
+      const no = (idx - stride2Y) * 3;
+      const d2 = (labBuf[no]! - L) ** 2 + (labBuf[no + 1]! - a) ** 2 + (labBuf[no + 2]! - b) ** 2;
+      if (d2 > maxD2) maxD2 = d2;
+    }
+    if (y + 2 < height && inRegion[idx + stride2Y] === mark) {
+      const no = (idx + stride2Y) * 3;
       const d2 = (labBuf[no]! - L) ** 2 + (labBuf[no + 1]! - a) ** 2 + (labBuf[no + 2]! - b) ** 2;
       if (d2 > maxD2) maxD2 = d2;
     }
 
-    if (maxD2 <= FLAT_R6_SQ) {
+    if (maxD2 <= FLAT_R2_SQ) {
       flatPixels.push(idx);
     } else {
-      varyingMask[idx] = 1;
+      varyingMask[idx] = mark;
       varyingList.push(idx);
     }
   }
@@ -1069,31 +1111,49 @@ function splitFlatAndVarying(
   }
 
   // Connected components on the varying pixels
-  const visited = new Uint8Array(width * height);
   const queue = new Int32Array(varyingList.length);
   const varyingRegions: Int32Array[] = [];
 
-  for (const start of varyingList) {
-    if (visited[start]) continue;
+  for (let v = 0; v < varyingList.length; v++) {
+    const start = varyingList[v]!;
+    if (visited[start] === mark) continue;
     let head = 0;
     let tail = 0;
     queue[tail++] = start;
-    visited[start] = 1;
+    visited[start] = mark;
 
     while (head < tail) {
       const cur = queue[head++]!;
       const cx = cur % width;
       const cy = (cur - cx) / width;
-      const check = (ni: number) => {
-        if (!visited[ni] && varyingMask[ni]) {
-          visited[ni] = 1;
+      if (cx > 0) {
+        const ni = cur - 1;
+        if (visited[ni] !== mark && varyingMask[ni] === mark) {
+          visited[ni] = mark;
           queue[tail++] = ni;
         }
-      };
-      if (cx > 0) check(cur - 1);
-      if (cx + 1 < width) check(cur + 1);
-      if (cy > 0) check(cur - width);
-      if (cy + 1 < height) check(cur + width);
+      }
+      if (cx + 1 < width) {
+        const ni = cur + 1;
+        if (visited[ni] !== mark && varyingMask[ni] === mark) {
+          visited[ni] = mark;
+          queue[tail++] = ni;
+        }
+      }
+      if (cy > 0) {
+        const ni = cur - width;
+        if (visited[ni] !== mark && varyingMask[ni] === mark) {
+          visited[ni] = mark;
+          queue[tail++] = ni;
+        }
+      }
+      if (cy + 1 < height) {
+        const ni = cur + width;
+        if (visited[ni] !== mark && varyingMask[ni] === mark) {
+          visited[ni] = mark;
+          queue[tail++] = ni;
+        }
+      }
     }
 
     varyingRegions.push(queue.slice(0, tail));
@@ -1175,6 +1235,7 @@ function mergeSimilarGradients(
     kind: "linear" | "radial";
     angleDeg: number;
     stops: GradientStop[];
+    interpSpace: "srgb" | "oklab";
     pixels: Int32Array;
   }>,
   maxGradients: number,
@@ -1183,6 +1244,7 @@ function mergeSimilarGradients(
   kind: "linear" | "radial";
   angleDeg: number;
   stops: GradientStop[];
+  interpSpace: "srgb" | "oklab";
   pixelCount: number;
   pixelChunks: Int32Array[];
 }> {
@@ -1192,12 +1254,13 @@ function mergeSimilarGradients(
     kind: "linear" | "radial";
     angleDeg: number;
     stops: GradientStop[];
+    interpSpace: "srgb" | "oklab";
     pixelCount: number;
     pixelChunks: Int32Array[];
   }> = [];
 
   for (const g of raw) {
-    const existing = merged.find((m) => gradientsMatch(m.stops, g.stops));
+    const existing = merged.find((m) => m.kind === g.kind && gradientsMatch(m.stops, g.stops));
     if (existing) {
       existing.pixelCount += g.pixels.length;
       existing.pixelChunks.push(g.pixels);
@@ -1206,6 +1269,7 @@ function mergeSimilarGradients(
         kind: g.kind,
         angleDeg: g.angleDeg,
         stops: g.stops,
+        interpSpace: g.interpSpace,
         pixelCount: g.pixels.length,
         pixelChunks: [g.pixels],
       });
@@ -1264,7 +1328,8 @@ function clusterFlatColors(
 
   clusters.sort((a, b) => b.pixelCount - a.pixelCount);
 
-  const minPixels = Math.max(12, Math.floor(opaquePixels * 0.0005));
+  // Cap floor so small critical character details (eyes, nostrils, claws, piercings) survive on large opaque sheets
+  const minPixels = Math.min(64, Math.max(12, Math.floor(opaquePixels * 0.0005)));
   const kept = clusters.filter((c) => c.pixelCount >= minPixels).slice(0, maxSwatches);
 
   const swatches: ExtractedSwatch[] = [];
@@ -1400,7 +1465,7 @@ function recoverLineartAndAccents(
   }
 
   clusters.sort((a, b) => b.count - a.count);
-  const minStrokePixels = Math.max(20, Math.floor(opaquePixels * 0.0012));
+  const minStrokePixels = Math.min(80, Math.max(20, Math.floor(opaquePixels * 0.0012)));
 
   for (const cl of clusters) {
     if (swatches.length >= maxSwatches) break;

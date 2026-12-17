@@ -80,8 +80,8 @@ export function readAco(input: ArrayBuffer | Uint8Array): RGB[] {
   return colors;
 }
 
-export function formatHexList(colors: readonly RGB[]): string {
-  return colors.map(rgbToHex).join("\n");
+export function formatHexList(colors: readonly RGB[], includeHash = true): string {
+  return colors.map((c) => (includeHash ? rgbToHex(c) : rgbToHex(c).slice(1))).join("\n");
 }
 
 /**
